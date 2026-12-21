@@ -1,0 +1,6 @@
+{
+  "name": "Guilda Durin BDO",
+  "description": "Portal oficial da Guilda Durin em Black Desert Online: recrutamento, painel interativo de membros, regras, galeria de eventos e chat em tempo real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

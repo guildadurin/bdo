@@ -1,0 +1,772 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — default deny all paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'reivarcanplay@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll([
+        'channel',
+        'text',
+        'authorUid',
+        'authorName',
+        'authorFamily',
+        'authorRank',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'channel',
+        'text',
+        'authorUid',
+        'authorName',
+        'authorFamily',
+        'authorRank',
+        'createdAt'
+      ]) &&
+      data.channel is string && data.channel in ['geral', 'nodewar', 'comercio'] &&
+      data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+      data.authorUid is string && data.authorUid == request.auth.uid && data.authorUid.size() <= 128 &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+      data.authorFamily is string && data.authorFamily.size() >= 1 && data.authorFamily.size() <= 40 &&
+      data.authorRank is string && data.authorRank in ['Mestre', 'Assistente', 'Oficial', 'Membro', 'Recruta'] &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidApplication(data) {
+      return data.keys().hasAll([
+        'ownerUid',
+        'familyName',
+        'characterName',
+        'discordHandle',
+        'bdoClass',
+        'ap',
+        'aap',
+        'dp',
+        'gs',
+        'focus',
+        'availability',
+        'motivation',
+        'status',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerUid',
+        'familyName',
+        'characterName',
+        'discordHandle',
+        'bdoClass',
+        'ap',
+        'aap',
+        'dp',
+        'gs',
+        'focus',
+        'availability',
+        'motivation',
+        'status',
+        'officerNote',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+      data.familyName is string && data.familyName.size() >= 2 && data.familyName.size() <= 40 &&
+      data.characterName is string && data.characterName.size() >= 2 && data.characterName.size() <= 40 &&
+      data.discordHandle is string && data.discordHandle.size() >= 2 && data.discordHandle.size() <= 40 &&
+      data.bdoClass is string && data.bdoClass.size() >= 2 && data.bdoClass.size() <= 40 &&
+      data.ap is int && data.ap >= 0 && data.ap <= 500 &&
+      data.aap is int && data.aap >= 0 && data.aap <= 500 &&
+      data.dp is int && data.dp >= 0 && data.dp <= 600 &&
+      data.gs is int && data.gs >= 0 && data.gs <= 1000 &&
+      data.focus is string && data.focus in ['PvP', 'PvE', 'Lifeskill', 'Híbrido'] &&
+      data.availability is string && data.availability.size() >= 2 && data.availability.size() <= 80 &&
+      data.motivation is string && data.motivation.size() >= 10 && data.motivation.size() <= 800 &&
+      data.status is string && data.status in ['pendente', 'entrevista', 'aprovado', 'recusado'] &&
+      (!('officerNote' in data) || (data.officerNote is string && data.officerNote.size() <= 400)) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll([
+        'ownerUid',
+        'familyName',
+        'characterName',
+        'bdoClass',
+        'rank',
+        'ap',
+        'aap',
+        'dp',
+        'gs',
+        'focus',
+        'isPublic',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerUid',
+        'familyName',
+        'characterName',
+        'bdoClass',
+        'rank',
+        'ap',
+        'aap',
+        'dp',
+        'gs',
+        'focus',
+        'bio',
+        'isPublic',
+        'updatedAt'
+      ]) &&
+      data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+      data.familyName is string && data.familyName.size() >= 2 && data.familyName.size() <= 40 &&
+      data.characterName is string && data.characterName.size() >= 2 && data.characterName.size() <= 40 &&
+      data.bdoClass is string && data.bdoClass.size() >= 2 && data.bdoClass.size() <= 40 &&
+      data.rank is string && data.rank in ['Mestre', 'Assistente', 'Oficial', 'Membro', 'Recruta'] &&
+      data.ap is int && data.ap >= 0 && data.ap <= 500 &&
+      data.aap is int && data.aap >= 0 && data.aap <= 500 &&
+      data.dp is int && data.dp >= 0 && data.dp <= 600 &&
+      data.gs is int && data.gs >= 0 && data.gs <= 1000 &&
+      data.focus is string && data.focus in ['PvP', 'PvE', 'Lifeskill', 'Híbrido'] &&
+      (!('bio' in data) || (data.bio is string && data.bio.size() <= 240)) &&
+      data.isPublic is bool &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll([
+        'authorUid',
+        'title',
+        'category',
+        'eventDate',
+        'location',
+        'summary',
+        'participantsCount',
+        'imageKey',
+        'isPublic',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'authorUid',
+        'title',
+        'category',
+        'eventDate',
+        'location',
+        'summary',
+        'participantsCount',
+        'imageKey',
+        'imageUrl',
+        'sceneLabel',
+        'isPublic',
+        'createdAt'
+      ]) &&
+      data.authorUid is string && data.authorUid == request.auth.uid && data.authorUid.size() <= 128 &&
+      data.title is string && data.title.size() >= 3 && data.title.size() <= 80 &&
+      data.category is string && data.category in ['Node War', 'Chefe Mundial', 'Expedição Marítima', 'Encontro', 'Sorteio', 'Jogador Destaque do Mês'] &&
+      data.eventDate is string && data.eventDate.size() >= 4 && data.eventDate.size() <= 40 &&
+      data.location is string && data.location.size() >= 2 && data.location.size() <= 60 &&
+      data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 500 &&
+      data.participantsCount is int && data.participantsCount >= 1 && data.participantsCount <= 200 &&
+      data.imageKey is string && data.imageKey in ['node_war', 'garmoth', 'vell', 'banquet', 'fortress'] &&
+      (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500)) &&
+      (!('sceneLabel' in data) || (data.sceneLabel is string && data.sceneLabel.size() <= 80)) &&
+      data.isPublic is bool &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidSiteGeneral(data) {
+      return data.keys().hasAll([
+        'guildName',
+        'brandShort',
+        'serverLabel',
+        'discordUrl',
+        'nodeWarSchedule',
+        'recruitmentOpen',
+        'recruitmentBanner',
+        'footerCopyright',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'guildName',
+        'brandShort',
+        'serverLabel',
+        'discordUrl',
+        'nodeWarSchedule',
+        'recruitmentOpen',
+        'recruitmentBanner',
+        'footerCopyright',
+        'siteTitle',
+        'crestUrl',
+        'heroImageUrl',
+        'tavernaBgUrl',
+        'accentTheme',
+        'defaultAudioVolume',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.guildName is string && data.guildName.size() >= 2 && data.guildName.size() <= 40 &&
+      data.brandShort is string && data.brandShort.size() >= 2 && data.brandShort.size() <= 24 &&
+      data.serverLabel is string && data.serverLabel.size() >= 2 && data.serverLabel.size() <= 80 &&
+      data.discordUrl is string && data.discordUrl.size() <= 200 &&
+      data.nodeWarSchedule is string && data.nodeWarSchedule.size() >= 2 && data.nodeWarSchedule.size() <= 120 &&
+      data.recruitmentOpen is bool &&
+      data.recruitmentBanner is string && data.recruitmentBanner.size() <= 240 &&
+      data.footerCopyright is string && data.footerCopyright.size() >= 2 && data.footerCopyright.size() <= 180 &&
+      (!('siteTitle' in data) || (data.siteTitle is string && data.siteTitle.size() <= 80)) &&
+      (!('crestUrl' in data) || (data.crestUrl is string && data.crestUrl.size() <= 500)) &&
+      (!('heroImageUrl' in data) || (data.heroImageUrl is string && data.heroImageUrl.size() <= 500)) &&
+      (!('tavernaBgUrl' in data) || (data.tavernaBgUrl is string && data.tavernaBgUrl.size() <= 500)) &&
+      (!('accentTheme' in data) || (data.accentTheme is string && data.accentTheme in ['ouro', 'carmesim', 'prata'])) &&
+      (!('defaultAudioVolume' in data) || (data.defaultAudioVolume is int && data.defaultAudioVolume >= 0 && data.defaultAudioVolume <= 100)) &&
+      data.isPublic is bool &&
+      data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSiteHome(data) {
+      return data.keys().hasAll([
+        'heroEyebrow',
+        'heroTitle',
+        'heroHighlight',
+        'heroSubtitle',
+        'heroPrimaryCta',
+        'heroSecondaryCta',
+        'pillarsEyebrow',
+        'pillarsHeading',
+        'ctaEyebrow',
+        'ctaTitle',
+        'ctaDescription',
+        'ctaButtonLabel',
+        'stats',
+        'pillars',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'heroEyebrow',
+        'heroTitle',
+        'heroHighlight',
+        'heroSubtitle',
+        'heroPrimaryCta',
+        'heroSecondaryCta',
+        'pillarsEyebrow',
+        'pillarsHeading',
+        'chroniclesEyebrow',
+        'chroniclesHeading',
+        'chroniclesCta',
+        'ctaEyebrow',
+        'ctaTitle',
+        'ctaDescription',
+        'ctaButtonLabel',
+        'stats',
+        'pillars',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.heroEyebrow is string && data.heroEyebrow.size() >= 2 && data.heroEyebrow.size() <= 80 &&
+      data.heroTitle is string && data.heroTitle.size() >= 2 && data.heroTitle.size() <= 80 &&
+      data.heroHighlight is string && data.heroHighlight.size() <= 80 &&
+      data.heroSubtitle is string && data.heroSubtitle.size() >= 10 && data.heroSubtitle.size() <= 400 &&
+      data.heroPrimaryCta is string && data.heroPrimaryCta.size() >= 2 && data.heroPrimaryCta.size() <= 40 &&
+      data.heroSecondaryCta is string && data.heroSecondaryCta.size() >= 2 && data.heroSecondaryCta.size() <= 40 &&
+      data.pillarsEyebrow is string && data.pillarsEyebrow.size() >= 2 && data.pillarsEyebrow.size() <= 60 &&
+      data.pillarsHeading is string && data.pillarsHeading.size() >= 2 && data.pillarsHeading.size() <= 100 &&
+      (!('chroniclesEyebrow' in data) || (data.chroniclesEyebrow is string && data.chroniclesEyebrow.size() <= 60)) &&
+      (!('chroniclesHeading' in data) || (data.chroniclesHeading is string && data.chroniclesHeading.size() <= 100)) &&
+      (!('chroniclesCta' in data) || (data.chroniclesCta is string && data.chroniclesCta.size() <= 40)) &&
+      data.ctaEyebrow is string && data.ctaEyebrow.size() >= 2 && data.ctaEyebrow.size() <= 60 &&
+      data.ctaTitle is string && data.ctaTitle.size() >= 2 && data.ctaTitle.size() <= 100 &&
+      data.ctaDescription is string && data.ctaDescription.size() >= 10 && data.ctaDescription.size() <= 320 &&
+      data.ctaButtonLabel is string && data.ctaButtonLabel.size() >= 2 && data.ctaButtonLabel.size() <= 40 &&
+      data.stats is list && data.stats.size() >= 1 && data.stats.size() <= 4 && data.stats[0] is map &&
+      data.pillars is list && data.pillars.size() >= 1 && data.pillars.size() <= 3 && data.pillars[0] is map &&
+      data.isPublic is bool &&
+      data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSitePages(data) {
+      return data.keys().hasAll(['isPublic', 'updatedBy', 'updatedAt']) &&
+      data.keys().hasOnly([
+        'membersEyebrow',
+        'membersTitle',
+        'membersSubtitle',
+        'eventsEyebrow',
+        'eventsTitle',
+        'eventsSubtitle',
+        'rulesEyebrow',
+        'rulesTitle',
+        'rulesSubtitle',
+        'rulesAckTitle',
+        'rulesAckSubtitle',
+        'tavernaEyebrow',
+        'tavernaTitle',
+        'tavernaSubtitle',
+        'tavernaNote',
+        'recruitmentEyebrow',
+        'recruitmentTitle',
+        'recruitmentSubmitLabel',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      (!('membersEyebrow' in data) || (data.membersEyebrow is string && data.membersEyebrow.size() <= 60)) &&
+      (!('membersTitle' in data) || (data.membersTitle is string && data.membersTitle.size() <= 80)) &&
+      (!('membersSubtitle' in data) || (data.membersSubtitle is string && data.membersSubtitle.size() <= 260)) &&
+      (!('eventsEyebrow' in data) || (data.eventsEyebrow is string && data.eventsEyebrow.size() <= 60)) &&
+      (!('eventsTitle' in data) || (data.eventsTitle is string && data.eventsTitle.size() <= 80)) &&
+      (!('eventsSubtitle' in data) || (data.eventsSubtitle is string && data.eventsSubtitle.size() <= 260)) &&
+      (!('rulesEyebrow' in data) || (data.rulesEyebrow is string && data.rulesEyebrow.size() <= 60)) &&
+      (!('rulesTitle' in data) || (data.rulesTitle is string && data.rulesTitle.size() <= 80)) &&
+      (!('rulesSubtitle' in data) || (data.rulesSubtitle is string && data.rulesSubtitle.size() <= 260)) &&
+      (!('rulesAckTitle' in data) || (data.rulesAckTitle is string && data.rulesAckTitle.size() <= 100)) &&
+      (!('rulesAckSubtitle' in data) || (data.rulesAckSubtitle is string && data.rulesAckSubtitle.size() <= 180)) &&
+      (!('tavernaEyebrow' in data) || (data.tavernaEyebrow is string && data.tavernaEyebrow.size() <= 60)) &&
+      (!('tavernaTitle' in data) || (data.tavernaTitle is string && data.tavernaTitle.size() <= 80)) &&
+      (!('tavernaSubtitle' in data) || (data.tavernaSubtitle is string && data.tavernaSubtitle.size() <= 260)) &&
+      (!('tavernaNote' in data) || (data.tavernaNote is string && data.tavernaNote.size() <= 240)) &&
+      (!('recruitmentEyebrow' in data) || (data.recruitmentEyebrow is string && data.recruitmentEyebrow.size() <= 60)) &&
+      (!('recruitmentTitle' in data) || (data.recruitmentTitle is string && data.recruitmentTitle.size() <= 80)) &&
+      (!('recruitmentSubmitLabel' in data) || (data.recruitmentSubmitLabel is string && data.recruitmentSubmitLabel.size() <= 40)) &&
+      data.isPublic is bool &&
+      data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidRuleChapter(data) {
+      return data.keys().hasAll([
+        'number',
+        'title',
+        'summary',
+        'clauses',
+        'order',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'number',
+        'title',
+        'summary',
+        'clauses',
+        'order',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.number is string && data.number.size() >= 1 && data.number.size() <= 8 &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
+      data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 220 &&
+      data.clauses is list && data.clauses.size() >= 1 && data.clauses.size() <= 15 && data.clauses[0] is string &&
+      data.order is int && data.order >= 0 && data.order <= 100 &&
+      data.isPublic is bool &&
+      data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSiteMedia(data) {
+      return data.keys().hasAll([
+        'dataUrl',
+        'mimeType',
+        'width',
+        'height',
+        'sizeBytes',
+        'fileName',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'dataUrl',
+        'mimeType',
+        'width',
+        'height',
+        'sizeBytes',
+        'fileName',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.dataUrl is string &&
+      data.dataUrl.size() >= 64 &&
+      data.dataUrl.size() <= 450000 &&
+      data.dataUrl.matches('^data:image/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$') &&
+      data.mimeType is string && data.mimeType in ['image/webp', 'image/jpeg', 'image/png'] &&
+      data.width is int && data.width >= 1 && data.width <= 2048 &&
+      data.height is int && data.height >= 1 && data.height <= 2048 &&
+      data.sizeBytes is int && data.sizeBytes >= 50 && data.sizeBytes <= 330000 &&
+      data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120 &&
+      data.isPublic is bool &&
+      data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidEventAlbumPhoto(data) {
+      return data.keys().hasAll([
+        'title',
+        'caption',
+        'category',
+        'imageRef',
+        'order',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'title',
+        'caption',
+        'category',
+        'imageRef',
+        'mediaId',
+        'order',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+      data.caption is string && data.caption.size() <= 240 &&
+      data.category is string && data.category in ['Node War', 'Chefe Mundial', 'Expedição Marítima', 'Encontro', 'Sorteio', 'Jogador Destaque do Mês'] &&
+      data.imageRef is string && data.imageRef.size() >= 1 && data.imageRef.size() <= 500 &&
+      (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() <= 128)) &&
+      data.order is int && data.order >= 0 && data.order <= 500 &&
+      data.isPublic is bool &&
+      data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isAdmin();
+      allow list, write: if false;
+    }
+
+    match /siteContent/general {
+      allow get: if existing().isPublic == true;
+      allow list: if false;
+      allow create: if isAdmin() && isValidSiteGeneral(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidSiteGeneral(incoming()) && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'guildName',
+          'brandShort',
+          'serverLabel',
+          'discordUrl',
+          'nodeWarSchedule',
+          'recruitmentOpen',
+          'recruitmentBanner',
+          'footerCopyright',
+          'siteTitle',
+          'crestUrl',
+          'heroImageUrl',
+          'tavernaBgUrl',
+          'accentTheme',
+          'defaultAudioVolume',
+          'isPublic',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin();
+    }
+
+    match /siteContent/home {
+      allow get: if existing().isPublic == true;
+      allow list: if false;
+      allow create: if isAdmin() && isValidSiteHome(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidSiteHome(incoming()) && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'heroEyebrow',
+          'heroTitle',
+          'heroHighlight',
+          'heroSubtitle',
+          'heroPrimaryCta',
+          'heroSecondaryCta',
+          'pillarsEyebrow',
+          'pillarsHeading',
+          'chroniclesEyebrow',
+          'chroniclesHeading',
+          'chroniclesCta',
+          'ctaEyebrow',
+          'ctaTitle',
+          'ctaDescription',
+          'ctaButtonLabel',
+          'stats',
+          'pillars',
+          'isPublic',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin();
+    }
+
+    match /siteContent/pages {
+      allow get: if existing().isPublic == true;
+      allow list: if false;
+      allow create: if isAdmin() && isValidSitePages(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidSitePages(incoming()) && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'membersEyebrow',
+          'membersTitle',
+          'membersSubtitle',
+          'eventsEyebrow',
+          'eventsTitle',
+          'eventsSubtitle',
+          'rulesEyebrow',
+          'rulesTitle',
+          'rulesSubtitle',
+          'rulesAckTitle',
+          'rulesAckSubtitle',
+          'tavernaEyebrow',
+          'tavernaTitle',
+          'tavernaSubtitle',
+          'tavernaNote',
+          'recruitmentEyebrow',
+          'recruitmentTitle',
+          'recruitmentSubmitLabel',
+          'isPublic',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isAdmin();
+    }
+
+    match /guildRules/{ruleId} {
+      allow get: if isValidId(ruleId) && existing().isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isAdmin() && isValidId(ruleId) && isValidRuleChapter(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(ruleId) && isValidRuleChapter(incoming()) && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'number',
+          'title',
+          'summary',
+          'clauses',
+          'order',
+          'isPublic',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(ruleId) && isAdmin();
+    }
+
+    match /chatMessages/{messageId} {
+      allow get: if isValidId(messageId) && isVerifiedUser() && existing().channel in ['geral', 'nodewar', 'comercio'];
+      allow list: if isVerifiedUser() && resource.data.channel in ['geral', 'nodewar', 'comercio'];
+      allow create: if isVerifiedUser() &&
+        isValidId(messageId) &&
+        isValidChatMessage(incoming()) &&
+        incoming().createdAt == request.time &&
+        (isAdmin() || incoming().authorRank in ['Membro', 'Recruta']);
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isVerifiedUser() && (
+        existing().authorUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /applications/{applicationId} {
+      allow get: if isValidId(applicationId) && isVerifiedUser() && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.ownerUid == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(applicationId) &&
+        isValidApplication(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().status == 'pendente' &&
+        !('officerNote' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(applicationId) &&
+        isValidApplication(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'officerNote', 'updatedAt'])) ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            !(existing().status in ['aprovado', 'recusado']) &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'familyName',
+              'characterName',
+              'discordHandle',
+              'bdoClass',
+              'ap',
+              'aap',
+              'dp',
+              'gs',
+              'focus',
+              'availability',
+              'motivation',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(applicationId) && isVerifiedUser() && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && existing().isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isVerifiedUser() &&
+        isValidId(memberId) &&
+        isValidMember(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || incoming().rank in ['Membro', 'Recruta']);
+      allow update: if isVerifiedUser() &&
+        isValidId(memberId) &&
+        isValidMember(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().updatedAt == request.time && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'familyName',
+              'characterName',
+              'bdoClass',
+              'rank',
+              'ap',
+              'aap',
+              'dp',
+              'gs',
+              'focus',
+              'bio',
+              'isPublic',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().rank == existing().rank &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'familyName',
+              'characterName',
+              'bdoClass',
+              'ap',
+              'aap',
+              'dp',
+              'gs',
+              'focus',
+              'bio',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(memberId) && isVerifiedUser() && (
+        existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && existing().isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isAdmin() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(eventId) &&
+        isValidEvent(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'category',
+          'eventDate',
+          'location',
+          'summary',
+          'participantsCount',
+          'imageKey',
+          'imageUrl',
+          'sceneLabel',
+          'isPublic'
+        ]);
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    match /siteMedia/{mediaId} {
+      allow get: if isValidId(mediaId) && existing().isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isAdmin() &&
+        isValidId(mediaId) &&
+        isValidSiteMedia(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(mediaId) &&
+        isValidSiteMedia(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'dataUrl',
+          'mimeType',
+          'width',
+          'height',
+          'sizeBytes',
+          'fileName',
+          'isPublic',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(mediaId) && isAdmin();
+    }
+
+    match /eventAlbum/{photoId} {
+      allow get: if isValidId(photoId) && existing().isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isAdmin() &&
+        isValidId(photoId) &&
+        isValidEventAlbumPhoto(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(photoId) &&
+        isValidEventAlbumPhoto(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'caption',
+          'category',
+          'imageRef',
+          'mediaId',
+          'order',
+          'isPublic',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(photoId) && isAdmin();
+    }
+  }
+}

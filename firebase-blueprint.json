@@ -1,0 +1,296 @@
+{
+  "entities": {
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Mensagem em tempo real na Taverna da Guilda Durin BDO",
+      "type": "object",
+      "properties": {
+        "channel": {
+          "type": "string",
+          "enum": ["geral", "nodewar", "comercio"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "authorFamily": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorRank": {
+          "type": "string",
+          "enum": ["Mestre", "Assistente", "Oficial", "Membro", "Recruta"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["channel", "text", "authorUid", "authorName", "authorFamily", "authorRank", "createdAt"]
+    },
+    "RecruitmentApplication": {
+      "title": "RecruitmentApplication",
+      "description": "Candidatura de recrutamento enviada por um jogador para a Guilda Durin",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "familyName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "characterName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "discordHandle": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "bdoClass": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "ap": { "type": "integer" },
+        "aap": { "type": "integer" },
+        "dp": { "type": "integer" },
+        "gs": { "type": "integer" },
+        "focus": { "type": "string", "enum": ["PvP", "PvE", "Lifeskill", "Híbrido"] },
+        "availability": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "motivation": { "type": "string", "minLength": 10, "maxLength": 800 },
+        "status": { "type": "string", "enum": ["pendente", "entrevista", "aprovado", "recusado"] },
+        "officerNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "familyName", "characterName", "discordHandle", "bdoClass", "ap", "aap", "dp", "gs", "focus", "availability", "motivation", "status", "createdAt", "updatedAt"]
+    },
+    "GuildMember": {
+      "title": "GuildMember",
+      "description": "Ficha pública de membro da Guilda Durin BDO (sem PII)",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "familyName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "characterName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "bdoClass": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "rank": { "type": "string", "enum": ["Mestre", "Assistente", "Oficial", "Membro", "Recruta"] },
+        "ap": { "type": "integer" },
+        "aap": { "type": "integer" },
+        "dp": { "type": "integer" },
+        "gs": { "type": "integer" },
+        "focus": { "type": "string", "enum": ["PvP", "PvE", "Lifeskill", "Híbrido"] },
+        "bio": { "type": "string", "maxLength": 240 },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "familyName", "characterName", "bdoClass", "rank", "ap", "aap", "dp", "gs", "focus", "isPublic", "updatedAt"]
+    },
+    "GuildEvent": {
+      "title": "GuildEvent",
+      "description": "Crônica pública de evento da galeria da Guilda Durin",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Node War", "Chefe Mundial", "Expedição Marítima", "Encontro", "Sorteio", "Jogador Destaque do Mês"] },
+        "eventDate": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "location": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "participantsCount": { "type": "integer" },
+        "imageKey": { "type": "string", "enum": ["node_war", "garmoth", "vell", "banquet", "fortress"] },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "sceneLabel": { "type": "string", "maxLength": 80 },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "title", "category", "eventDate", "location", "summary", "participantsCount", "imageKey", "isPublic", "createdAt"]
+    },
+    "SiteGeneralSettings": {
+      "title": "SiteGeneralSettings",
+      "description": "Configurações globais e textos editáveis de identidade do portal",
+      "type": "object",
+      "properties": {
+        "guildName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "brandShort": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "serverLabel": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "discordUrl": { "type": "string", "maxLength": 200 },
+        "nodeWarSchedule": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recruitmentOpen": { "type": "boolean" },
+        "recruitmentBanner": { "type": "string", "maxLength": 240 },
+        "footerCopyright": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "siteTitle": { "type": "string", "maxLength": 80 },
+        "crestUrl": { "type": "string", "maxLength": 500 },
+        "heroImageUrl": { "type": "string", "maxLength": 500 },
+        "tavernaBgUrl": { "type": "string", "maxLength": 500 },
+        "accentTheme": { "type": "string", "enum": ["ouro", "carmesim", "prata"] },
+        "defaultAudioVolume": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["guildName", "brandShort", "serverLabel", "discordUrl", "nodeWarSchedule", "recruitmentOpen", "recruitmentBanner", "footerCopyright", "isPublic", "updatedBy", "updatedAt"]
+    },
+    "SiteHomeContent": {
+      "title": "SiteHomeContent",
+      "description": "Conteúdo editável da página inicial (hero, métricas, pilares, crônicas e chamada final)",
+      "type": "object",
+      "properties": {
+        "heroEyebrow": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "heroTitle": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "heroHighlight": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "heroSubtitle": { "type": "string", "minLength": 10, "maxLength": 400 },
+        "heroPrimaryCta": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "heroSecondaryCta": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "pillarsEyebrow": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "pillarsHeading": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "chroniclesEyebrow": { "type": "string", "maxLength": 60 },
+        "chroniclesHeading": { "type": "string", "maxLength": 100 },
+        "chroniclesCta": { "type": "string", "maxLength": 40 },
+        "ctaEyebrow": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "ctaTitle": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "ctaDescription": { "type": "string", "minLength": 10, "maxLength": 320 },
+        "ctaButtonLabel": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "stats": { "type": "array", "description": "Lista com até 4 métricas" },
+        "pillars": { "type": "array", "description": "Lista com até 3 pilares" },
+        "isPublic": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["heroEyebrow", "heroTitle", "heroHighlight", "heroSubtitle", "heroPrimaryCta", "heroSecondaryCta", "pillarsEyebrow", "pillarsHeading", "ctaEyebrow", "ctaTitle", "ctaDescription", "ctaButtonLabel", "stats", "pillars", "isPublic", "updatedBy", "updatedAt"]
+    },
+    "SitePagesContent": {
+      "title": "SitePagesContent",
+      "description": "Textos e cabeçalhos editáveis das páginas internas (Membros, Eventos, Regras, Taverna e Recrutamento)",
+      "type": "object",
+      "properties": {
+        "membersEyebrow": { "type": "string", "maxLength": 60 },
+        "membersTitle": { "type": "string", "maxLength": 80 },
+        "membersSubtitle": { "type": "string", "maxLength": 260 },
+        "eventsEyebrow": { "type": "string", "maxLength": 60 },
+        "eventsTitle": { "type": "string", "maxLength": 80 },
+        "eventsSubtitle": { "type": "string", "maxLength": 260 },
+        "rulesEyebrow": { "type": "string", "maxLength": 60 },
+        "rulesTitle": { "type": "string", "maxLength": 80 },
+        "rulesSubtitle": { "type": "string", "maxLength": 260 },
+        "rulesAckTitle": { "type": "string", "maxLength": 100 },
+        "rulesAckSubtitle": { "type": "string", "maxLength": 180 },
+        "tavernaEyebrow": { "type": "string", "maxLength": 60 },
+        "tavernaTitle": { "type": "string", "maxLength": 80 },
+        "tavernaSubtitle": { "type": "string", "maxLength": 260 },
+        "tavernaNote": { "type": "string", "maxLength": 240 },
+        "recruitmentEyebrow": { "type": "string", "maxLength": 60 },
+        "recruitmentTitle": { "type": "string", "maxLength": 80 },
+        "recruitmentSubmitLabel": { "type": "string", "maxLength": 40 },
+        "isPublic": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["isPublic", "updatedBy", "updatedAt"]
+    },
+    "RuleChapter": {
+      "title": "RuleChapter",
+      "description": "Capítulo editável do código de conduta da Guilda Durin",
+      "type": "object",
+      "properties": {
+        "number": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 220 },
+        "clauses": { "type": "array", "description": "Até 15 cláusulas de texto" },
+        "order": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["number", "title", "summary", "clauses", "order", "isPublic", "updatedBy", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Marcador de privilégio administrativo por UID",
+      "type": "object",
+      "properties": {
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["grantedAt"]
+    },
+    "SiteMediaAsset": {
+      "title": "SiteMediaAsset",
+      "description": "Imagem otimizada enviada pelo administrador (logotipo, banners ou fotos de eventos)",
+      "type": "object",
+      "properties": {
+        "dataUrl": { "type": "string", "maxLength": 450000 },
+        "mimeType": { "type": "string", "enum": ["image/webp", "image/jpeg", "image/png"] },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "sizeBytes": { "type": "integer" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "isPublic": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dataUrl", "mimeType", "width", "height", "sizeBytes", "fileName", "isPublic", "updatedBy", "updatedAt"]
+    },
+    "EventAlbumPhoto": {
+      "title": "EventAlbumPhoto",
+      "description": "Foto do álbum de eventos da Guilda Durin com suporte a upload e troca de imagem",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "caption": { "type": "string", "maxLength": 240 },
+        "category": { "type": "string", "enum": ["Node War", "Chefe Mundial", "Expedição Marítima", "Encontro", "Sorteio", "Jogador Destaque do Mês"] },
+        "imageRef": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "mediaId": { "type": "string", "maxLength": 128 },
+        "order": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "caption", "category", "imageRef", "order", "isPublic", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Mensagens em tempo real dos canais da Taverna Durin"
+    },
+    "/applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/RecruitmentApplication" },
+      "description": "Candidaturas de recrutamento protegidas por proprietário e admin"
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/GuildMember" },
+      "description": "Elenco público de membros da Guilda Durin sem PII"
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/GuildEvent" },
+      "description": "Crônicas e galeria de eventos públicos da guilda"
+    },
+    "/siteContent/general": {
+      "schema": { "$ref": "#/entities/SiteGeneralSettings" },
+      "description": "Configurações globais do portal editáveis pelo admin"
+    },
+    "/siteContent/home": {
+      "schema": { "$ref": "#/entities/SiteHomeContent" },
+      "description": "Conteúdo da página inicial editável pelo admin"
+    },
+    "/siteContent/pages": {
+      "schema": { "$ref": "#/entities/SitePagesContent" },
+      "description": "Textos e cabeçalhos das páginas internas editáveis pelo admin"
+    },
+    "/guildRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/RuleChapter" },
+      "description": "Capítulos do código de conduta editáveis pelo admin"
+    },
+    "/siteMedia/{mediaId}": {
+      "schema": { "$ref": "#/entities/SiteMediaAsset" },
+      "description": "Logotipo e imagens otimizadas enviadas via upload pelo administrador"
+    },
+    "/eventAlbum/{photoId}": {
+      "schema": { "$ref": "#/entities/EventAlbumPhoto" },
+      "description": "Álbum público de imagens de eventos da Guilda Durin"
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Lista confiável de administradores da guilda"
+    }
+  }
+}
