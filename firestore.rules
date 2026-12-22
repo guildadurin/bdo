@@ -34,6 +34,12 @@ service cloud.firestore {
       );
     }
 
+    function isApprovedUser() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/approvedUsers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/approvedUsers/$(request.auth.uid)).data.approved == true;
+    }
+
     function isValidChatMessage(data) {
       return data.keys().hasAll([
         'channel',
@@ -143,6 +149,7 @@ service cloud.firestore {
         'gs',
         'focus',
         'bio',
+        'avatarUrl',
         'isPublic',
         'updatedAt'
       ]) &&
@@ -157,6 +164,7 @@ service cloud.firestore {
       data.gs is int && data.gs >= 0 && data.gs <= 1000 &&
       data.focus is string && data.focus in ['PvP', 'PvE', 'Lifeskill', 'Híbrido'] &&
       (!('bio' in data) || (data.bio is string && data.bio.size() <= 240)) &&
+      (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500)) &&
       data.isPublic is bool &&
       data.updatedAt is timestamp;
     }
@@ -467,6 +475,150 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidApprovedUser(data) {
+      return data.keys().hasAll([
+        'approved',
+        'applicationId',
+        'approvedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'approved',
+        'applicationId',
+        'approvedBy',
+        'updatedAt'
+      ]) &&
+      data.approved is bool &&
+      data.applicationId is string && data.applicationId.size() >= 1 && data.applicationId.size() <= 128 &&
+      data.approvedBy is string && data.approvedBy == request.auth.uid && data.approvedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidForumTopic(data) {
+      return data.keys().hasAll([
+        'title',
+        'content',
+        'category',
+        'authorUid',
+        'authorName',
+        'authorFamily',
+        'authorRank',
+        'isPinned',
+        'isLocked',
+        'repliesCount',
+        'isPublic',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'title',
+        'content',
+        'category',
+        'authorUid',
+        'authorName',
+        'authorFamily',
+        'authorRank',
+        'bdoClass',
+        'groupSize',
+        'schedule',
+        'isPinned',
+        'isLocked',
+        'repliesCount',
+        'isPublic',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.title is string && data.title.size() >= 3 && data.title.size() <= 100 &&
+      data.content is string && data.content.size() >= 10 && data.content.size() <= 2000 &&
+      data.category is string && data.category in ['Avisos', 'Builds e Dúvidas', 'Organizar Grupos', 'Comunidade'] &&
+      data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+      data.authorFamily is string && data.authorFamily.size() >= 1 && data.authorFamily.size() <= 40 &&
+      data.authorRank is string && data.authorRank in ['Mestre', 'Assistente', 'Oficial', 'Membro', 'Recruta'] &&
+      (!('bdoClass' in data) || (data.bdoClass is string && data.bdoClass.size() <= 40)) &&
+      (!('groupSize' in data) || (data.groupSize is int && data.groupSize >= 2 && data.groupSize <= 100)) &&
+      (!('schedule' in data) || (data.schedule is string && data.schedule.size() <= 80)) &&
+      data.isPinned is bool &&
+      data.isLocked is bool &&
+      data.repliesCount is int && data.repliesCount >= 0 && data.repliesCount <= 100000 &&
+      data.isPublic is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidForumReply(data, topicId) {
+      return data.keys().hasAll([
+        'topicId',
+        'text',
+        'authorUid',
+        'authorName',
+        'authorFamily',
+        'authorRank',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'topicId',
+        'text',
+        'authorUid',
+        'authorName',
+        'authorFamily',
+        'authorRank',
+        'createdAt'
+      ]) &&
+      data.topicId is string && data.topicId == topicId && data.topicId.size() <= 128 &&
+      data.text is string && data.text.size() >= 1 && data.text.size() <= 1200 &&
+      data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+      data.authorFamily is string && data.authorFamily.size() >= 1 && data.authorFamily.size() <= 40 &&
+      data.authorRank is string && data.authorRank in ['Mestre', 'Assistente', 'Oficial', 'Membro', 'Recruta'] &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidStreamer(data) {
+      return data.keys().hasAll([
+        'name',
+        'tier',
+        'platform',
+        'channelUrl',
+        'description',
+        'order',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'name',
+        'familyName',
+        'tier',
+        'platform',
+        'channelUrl',
+        'description',
+        'schedule',
+        'bdoClass',
+        'avatarUrl',
+        'bannerUrl',
+        'order',
+        'isPublic',
+        'updatedBy',
+        'updatedAt'
+      ]) &&
+      data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+      (!('familyName' in data) || (data.familyName is string && data.familyName.size() <= 40)) &&
+      data.tier is string && data.tier in ['parceiro', 'indicado'] &&
+      data.platform is string && data.platform in ['Twitch', 'YouTube', 'Kick', 'Outra'] &&
+      data.channelUrl is string && data.channelUrl.size() >= 8 && data.channelUrl.size() <= 300 &&
+      data.channelUrl.matches('^https?://.*') &&
+      data.description is string && data.description.size() <= 400 &&
+      (!('schedule' in data) || (data.schedule is string && data.schedule.size() <= 80)) &&
+      (!('bdoClass' in data) || (data.bdoClass is string && data.bdoClass.size() <= 40)) &&
+      (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500)) &&
+      (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 500)) &&
+      data.order is int && data.order >= 0 && data.order <= 500 &&
+      data.isPublic is bool &&
+      data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && isAdmin();
       allow list, write: if false;
@@ -647,7 +799,7 @@ service cloud.firestore {
         isValidMember(incoming()) &&
         incoming().ownerUid == request.auth.uid &&
         incoming().updatedAt == request.time &&
-        (isAdmin() || incoming().rank in ['Membro', 'Recruta']);
+        (isAdmin() || (incoming().rank in ['Membro', 'Recruta'] && isApprovedUser()));
       allow update: if isVerifiedUser() &&
         isValidId(memberId) &&
         isValidMember(incoming()) &&
@@ -666,6 +818,7 @@ service cloud.firestore {
               'gs',
               'focus',
               'bio',
+              'avatarUrl',
               'isPublic',
               'updatedAt'
             ])
@@ -767,6 +920,147 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if isValidId(photoId) && isAdmin();
+    }
+
+    match /approvedUsers/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (
+        userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(userId) &&
+        isValidApprovedUser(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(userId) &&
+        isValidApprovedUser(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'approved',
+          'applicationId',
+          'approvedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /forumTopics/{topicId} {
+      allow get: if isValidId(topicId) && existing().isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isVerifiedUser() &&
+        isValidId(topicId) &&
+        isValidForumTopic(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().repliesCount == 0 &&
+        incoming().isPublic == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            incoming().category != 'Avisos' &&
+            incoming().isPinned == false &&
+            incoming().isLocked == false &&
+            incoming().authorRank in ['Membro', 'Recruta']
+          )
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(topicId) &&
+        isValidForumTopic(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'content',
+              'category',
+              'bdoClass',
+              'groupSize',
+              'schedule',
+              'isPinned',
+              'isLocked',
+              'repliesCount',
+              'isPublic',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            existing().authorUid == request.auth.uid &&
+            existing().isLocked == false &&
+            incoming().category != 'Avisos' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'content',
+              'category',
+              'bdoClass',
+              'groupSize',
+              'schedule',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'repliesCount',
+              'updatedAt'
+            ]) && (
+              (existing().isLocked == false && incoming().repliesCount == existing().repliesCount + 1) ||
+              (existing().repliesCount > 0 && incoming().repliesCount == existing().repliesCount - 1)
+            )
+          )
+        );
+      allow delete: if isValidId(topicId) && isVerifiedUser() && (
+        existing().authorUid == request.auth.uid || isAdmin()
+      );
+
+      match /replies/{replyId} {
+        allow get: if isValidId(topicId) && isValidId(replyId) &&
+          get(/databases/$(database)/documents/forumTopics/$(topicId)).data.isPublic == true;
+        allow list: if isValidId(topicId) &&
+          get(/databases/$(database)/documents/forumTopics/$(topicId)).data.isPublic == true;
+        allow create: if isVerifiedUser() &&
+          isValidId(topicId) &&
+          isValidId(replyId) &&
+          isValidForumReply(incoming(), topicId) &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          (isAdmin() || incoming().authorRank in ['Membro', 'Recruta']) &&
+          get(/databases/$(database)/documents/forumTopics/$(topicId)).data.isPublic == true &&
+          (isAdmin() || get(/databases/$(database)/documents/forumTopics/$(topicId)).data.isLocked == false);
+        allow update: if false;
+        allow delete: if isValidId(topicId) && isValidId(replyId) && isVerifiedUser() && (
+          existing().authorUid == request.auth.uid || isAdmin()
+        );
+      }
+    }
+
+    match /streamers/{streamerId} {
+      allow get: if isValidId(streamerId) && existing().isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isAdmin() &&
+        isValidId(streamerId) &&
+        isValidStreamer(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(streamerId) &&
+        isValidStreamer(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'familyName',
+          'tier',
+          'platform',
+          'channelUrl',
+          'description',
+          'schedule',
+          'bdoClass',
+          'avatarUrl',
+          'bannerUrl',
+          'order',
+          'isPublic',
+          'updatedBy',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(streamerId) && isAdmin();
     }
   }
 }

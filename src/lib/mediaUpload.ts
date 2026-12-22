@@ -18,11 +18,15 @@ export interface UploadProfile {
   keepTransparency?: boolean;
 }
 
-export const UPLOAD_PROFILES: Record<'crest' | 'banner' | 'event' | 'library', UploadProfile> = {
+export const UPLOAD_PROFILES: Record<
+  'crest' | 'banner' | 'event' | 'library' | 'avatar',
+  UploadProfile
+> = {
   crest: { maxWidth: 384, maxHeight: 384, targetBytes: 110_000, keepTransparency: true },
   banner: { maxWidth: 1280, maxHeight: 720, targetBytes: 240_000, keepTransparency: false },
   event: { maxWidth: 1024, maxHeight: 576, targetBytes: 200_000, keepTransparency: false },
   library: { maxWidth: 1280, maxHeight: 960, targetBytes: 220_000, keepTransparency: true },
+  avatar: { maxWidth: 384, maxHeight: 384, targetBytes: 120_000, keepTransparency: true },
 };
 
 export interface SiteMediaRecord {

@@ -42,6 +42,7 @@ import {
   STATUS_LABELS,
   formatShortDate,
   getEventSceneLabel,
+  isLeadershipRank,
   normalizeRank,
   resolveEventImage,
   type AccentTheme,
@@ -73,6 +74,7 @@ import {
 import { EventAlbumSection } from './EventAlbumSection';
 import { MediaUploadField } from './MediaUploadField';
 import { OrnateFrame } from './OrnateFrame';
+import { StreamersPage } from './StreamersPage';
 
 type AdminTab =
   | 'geral'
@@ -82,6 +84,7 @@ type AdminTab =
   | 'regras'
   | 'membros'
   | 'eventos'
+  | 'streamers'
   | 'comunidade';
 
 interface AdminPageProps {
@@ -96,6 +99,7 @@ const TABS: { id: AdminTab; label: string }[] = [
   { id: 'regras', label: 'Regras' },
   { id: 'membros', label: 'Membros' },
   { id: 'eventos', label: 'Eventos' },
+  { id: 'streamers', label: 'Streamers' },
   { id: 'comunidade', label: 'Recrutamento e Taverna' },
 ];
 
@@ -109,6 +113,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     rulesAreBaseline,
     mediaList,
     mediaMap,
+    resolveUrl,
     registerUploadedMedia,
     removeUploadedMedia,
     refreshSiteContent,
@@ -119,9 +124,11 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [saving, setSaving] = useState(false);
   const [uploadingEventImg, setUploadingEventImg] = useState(false);
   const [uploadingLibImg, setUploadingLibImg] = useState(false);
+  const [uploadingMemberAvatar, setUploadingMemberAvatar] = useState(false);
   const eventFileRef = useRef<HTMLInputElement | null>(null);
   const libFileRef = useRef<HTMLInputElement | null>(null);
   const jsonFileRef = useRef<HTMLInputElement | null>(null);
+  const memberAvatarFileRef = useRef<HTMLInputElement | null>(null);
 
   // General & Media form
   const [genForm, setGenForm] = useState<SiteGeneralSettings>(general);
@@ -162,6 +169,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [mAap, setMAap] = useState('300');
   const [mDp, setMDp] = useState('390');
   const [mBio, setMBio] = useState('');
+  const [mAvatarUrl, setMAvatarUrl] = useState('');
 
   // Events admin state
   const [eventsList, setEventsList] = useState<GuildEventRecord[]>([]);
@@ -495,6 +503,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             gs: Number(data.gs ?? 0),
             focus: (data.focus as PlayFocus) ?? 'Híbrido',
             bio: data.bio ? String(data.bio) : '',
+            avatarUrl: data.avatarUrl ? String(data.avatarUrl) : '',
             isPublic: Boolean(data.isPublic),
           };
         })
@@ -745,6 +754,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     setMAap(String(m.aap));
     setMDp(String(m.dp));
     setMBio(m.bio ?? '');
+    setMAvatarUrl(m.avatarUrl ?? '');
   };
 
   const resetMemberForm = () => {
@@ -758,6 +768,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     setMAap('300');
     setMDp('390');
     setMBio('');
+    setMAvatarUrl('');
   };
 
   const handleSaveMember = async (e: React.FormEvent) => {
@@ -767,6 +778,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     const aap = Number.parseInt(mAap, 10) || 0;
     const dp = Number.parseInt(mDp, 10) || 0;
     const gs = GS_FORMULA(ap, aap, dp);
+    const cleanAvatar = mAvatarUrl.trim().slice(0, 500);
 
     setSaving(true);
     try {
@@ -782,6 +794,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           gs,
           focus: mFocus,
           bio: mBio.trim().slice(0, 240),
+          avatarUrl: cleanAvatar,
           isPublic: true,
           updatedAt: serverTimestamp(),
         });
@@ -798,6 +811,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           gs,
           focus: mFocus,
           bio: mBio.trim().slice(0, 240),
+          ...(cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
           isPublic: true,
           updatedAt: serverTimestamp(),
         });
@@ -937,14 +951,27 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   };
 
   const handleUpdateApplication = async (app: RecruitmentAppRecord, status: ApplicationStatus) => {
-    if (!isAdmin) return;
+    if (!user || !isAdmin) return;
     const note = (officerNotes[app.id] ?? '').trim().slice(0, 400);
     try {
-      await updateDoc(doc(db, 'applications', app.id), {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'applications', app.id), {
         status,
         officerNote: note,
         updatedAt: serverTimestamp(),
       });
+      const approvedRef = doc(db, 'approvedUsers', app.ownerUid);
+      if (status === 'aprovado') {
+        batch.set(approvedRef, {
+          approved: true,
+          applicationId: app.id,
+          approvedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (app.status === 'aprovado') {
+        batch.delete(approvedRef);
+      }
+      await batch.commit();
       await loadCommunityAdmin();
       flashOk(`Candidatura de ${app.familyName} marcada como ${STATUS_LABELS[status]}.`);
     } catch (error) {
@@ -952,10 +979,43 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     }
   };
 
+  const handleSyncApprovedUsers = async () => {
+    if (!user || !isAdmin) return;
+    const approvedApps = appsList.filter((a) => a.status === 'aprovado');
+    if (approvedApps.length === 0) {
+      flashOk('Nenhuma candidatura aprovada para sincronizar.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const batch = writeBatch(db);
+      approvedApps.forEach((app) => {
+        batch.set(doc(db, 'approvedUsers', app.ownerUid), {
+          approved: true,
+          applicationId: app.id,
+          approvedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      await batch.commit();
+      flashOk(`${approvedApps.length} aprovação(ões) sincronizada(s) para cadastro de ficha.`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'approvedUsers');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleDeleteApplication = async (id: string) => {
     if (!isAdmin) return;
+    const target = appsList.find((a) => a.id === id);
     try {
-      await deleteDoc(doc(db, 'applications', id));
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'applications', id));
+      if (target && target.status === 'aprovado') {
+        batch.delete(doc(db, 'approvedUsers', target.ownerUid));
+      }
+      await batch.commit();
       await loadCommunityAdmin();
       flashOk('Candidatura excluída.');
     } catch (error) {
@@ -2218,6 +2278,91 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   className="px-3 py-2 bg-[#0c0a08] border border-[#c9a14a]/28 text-xs font-mono text-[#f2ece1]"
                 />
               </div>
+              {isLeadershipRank(mRank) && (
+                <div className="p-3 border border-[#c9a14a]/28 bg-[#0f0c09] space-y-2.5">
+                  <p className="text-[11px] text-[#e6c678]">Foto de perfil ({mRank})</p>
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-full overflow-hidden border border-[#e6c678]/65 bg-[#1a1510] flex items-center justify-center shrink-0">
+                      {mAvatarUrl && resolveUrl(mAvatarUrl, '') ? (
+                        <img
+                          src={resolveUrl(mAvatarUrl, '')}
+                          alt="Prévia do avatar"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="font-display text-base text-[#e6c678]">
+                          {(mFamily.trim()[0] ?? 'D').toUpperCase()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex-1 space-y-1.5 min-w-0">
+                      <input
+                        ref={memberAvatarFileRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (ev) => {
+                          const file = ev.target.files?.[0];
+                          ev.target.value = '';
+                          if (!file || !user) return;
+                          setNotice(null);
+                          setUploadingMemberAvatar(true);
+                          try {
+                            const rec = await uploadSiteMedia({
+                              slotId: `mbr_av_${memberEditId ?? Date.now()}`,
+                              file,
+                              uid: user.uid,
+                              profile: UPLOAD_PROFILES.avatar,
+                            });
+                            registerUploadedMedia(rec);
+                            setMAvatarUrl(makeMediaRef(rec.id));
+                            flashOk('Foto de perfil enviada. Clique em Salvar/Atualizar.');
+                          } catch (err) {
+                            flashErr(
+                              err instanceof Error ? err.message : 'Erro ao enviar foto de perfil.'
+                            );
+                          } finally {
+                            setUploadingMemberAvatar(false);
+                          }
+                        }}
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          disabled={uploadingMemberAvatar}
+                          onClick={() => memberAvatarFileRef.current?.click()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#c9a14a] text-[#090807] text-[11px] font-semibold hover:bg-[#e6c678] cursor-pointer disabled:opacity-50"
+                        >
+                          {uploadingMemberAvatar ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Upload className="w-3 h-3" />
+                          )}
+                          {uploadingMemberAvatar ? 'Enviando...' : 'Upload'}
+                        </button>
+                        {mAvatarUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setMAvatarUrl('')}
+                            className="px-2 py-1.5 border border-[#9e2424]/45 text-[11px] text-[#e07a7a] cursor-pointer"
+                          >
+                            Remover
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={500}
+                        placeholder="ou URL personalizada"
+                        value={mAvatarUrl}
+                        onChange={(e) => setMAvatarUrl(e.target.value)}
+                        className="w-full px-2.5 py-1 bg-[#0c0a08] border border-[#c9a14a]/24 text-[11px] text-[#f2ece1]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
               <textarea
                 rows={2}
                 maxLength={240}
@@ -2277,16 +2422,37 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               </p>
             ) : (
               <div className="divide-y divide-[#c9a14a]/14">
-                {membersList.map((m) => (
+                {membersList.map((m) => {
+                  const avatarSrc = m.avatarUrl ? resolveUrl(m.avatarUrl, '') : '';
+                  const isLeader = isLeadershipRank(m.rank);
+                  return (
                   <div key={m.id} className="py-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-[#f2ece1] truncate">
-                        {m.familyName} · {m.characterName}
-                      </p>
-                      <p className="text-xs text-[#a69c8c]">
-                        {m.rank} · {m.bdoClass} · {m.focus} ·{' '}
-                        <span className="font-mono text-[#e6c678] tabular-nums">{m.gs} GS</span>
-                      </p>
+                    <div className="flex items-center gap-3 min-w-0">
+                      {isLeader && (
+                        <div className="w-9 h-9 rounded-full overflow-hidden border border-[#e6c678]/65 bg-[#1a1510] flex items-center justify-center shrink-0">
+                          {avatarSrc ? (
+                            <img
+                              src={avatarSrc}
+                              alt={`Foto de ${m.familyName}`}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="font-display text-xs text-[#e6c678]">
+                              {(m.familyName.trim()[0] ?? 'D').toUpperCase()}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-[#f2ece1] truncate">
+                          {m.familyName} · {m.characterName}
+                        </p>
+                        <p className="text-xs text-[#a69c8c]">
+                          <span className={isLeader ? 'text-[#e6c678] font-medium' : ''}>{m.rank}</span> · {m.bdoClass} · {m.focus} ·{' '}
+                          <span className="font-mono text-[#e6c678] tabular-nums">{m.gs} GS</span>
+                        </p>
+                      </div>
                     </div>
                     <div className="flex gap-1.5 shrink-0">
                       <button
@@ -2305,7 +2471,8 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </OrnateFrame>
@@ -2547,9 +2714,22 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
       {tab === 'comunidade' && (
         <div className="space-y-6">
           <OrnateFrame className="p-6">
-            <h2 className="font-display text-xl font-semibold text-[#f2ece1] mb-4">
-              Candidaturas de Recrutamento ({appsList.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <h2 className="font-display text-xl font-semibold text-[#f2ece1]">
+                Candidaturas de Recrutamento ({appsList.length})
+              </h2>
+              {appsList.some((a) => a.status === 'aprovado') && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSyncApprovedUsers()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#c9a14a]/40 text-xs text-[#e6c678] hover:border-[#e6c678] cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Sincronizar aprovações
+                </button>
+              )}
+            </div>
             {loadingCommunity ? (
               <p className="text-sm text-[#a69c8c] py-6">Carregando...</p>
             ) : appsList.length === 0 ? (
@@ -2664,6 +2844,12 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             )}
           </OrnateFrame>
         </div>
+      )}
+
+      {tab === 'streamers' && (
+        <OrnateFrame className="p-6 md:p-8">
+          <StreamersPage compact />
+        </OrnateFrame>
       )}
     </section>
   );

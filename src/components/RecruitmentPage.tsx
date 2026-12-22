@@ -7,8 +7,8 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { CheckCircle2, LogIn, Shield, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -228,14 +228,27 @@ export function RecruitmentPage() {
   };
 
   const handleOfficerUpdate = async (app: RecruitmentAppRecord, nextStatus: ApplicationStatus) => {
-    if (!isAdmin) return;
+    if (!user || !isAdmin) return;
     const note = (officerNotes[app.id] ?? '').trim().slice(0, VALIDATION_LIMITS.officerNoteMax);
     try {
-      await updateDoc(doc(db, 'applications', app.id), {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'applications', app.id), {
         status: nextStatus,
         officerNote: note,
         updatedAt: serverTimestamp(),
       });
+      const approvedRef = doc(db, 'approvedUsers', app.ownerUid);
+      if (nextStatus === 'aprovado') {
+        batch.set(approvedRef, {
+          approved: true,
+          applicationId: app.id,
+          approvedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (app.status === 'aprovado') {
+        batch.delete(approvedRef);
+      }
+      await batch.commit();
       audioEngine.playSfx('confirm');
       setAllApps((prev) =>
         prev.map((item) =>

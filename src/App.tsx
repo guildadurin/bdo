@@ -5,12 +5,14 @@ import { EmberBackdrop } from './components/EmberBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { EventsPage } from './components/EventsPage';
 import { FloatingUtilityBar } from './components/FloatingUtilityBar';
+import { ForumPage } from './components/ForumPage';
 import { HomePage } from './components/HomePage';
 import { MembersPage } from './components/MembersPage';
 import { Navbar } from './components/Navbar';
 import { GuildCrest } from './components/OrnateFrame';
 import { RecruitmentPage } from './components/RecruitmentPage';
 import { RulesPage } from './components/RulesPage';
+import { StreamersPage } from './components/StreamersPage';
 import { TavernaPage } from './components/TavernaPage';
 import { AuthProvider } from './contexts/AuthContext';
 import { SiteContentProvider, useSiteContent } from './contexts/SiteContentContext';
@@ -21,8 +23,10 @@ const VALID_PAGES: GuildPage[] = [
   'inicio',
   'membros',
   'eventos',
+  'forum',
   'regras',
   'taverna',
+  'streamers',
   'recrutamento',
   'admin',
 ];
@@ -68,10 +72,12 @@ function AppShell() {
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
             >
               {activePage === 'inicio' && <HomePage onNavigate={navigate} />}
-              {activePage === 'membros' && <MembersPage />}
+              {activePage === 'membros' && <MembersPage onNavigate={navigate} />}
               {activePage === 'eventos' && <EventsPage />}
+              {activePage === 'forum' && <ForumPage />}
               {activePage === 'regras' && <RulesPage onNavigate={navigate} />}
               {activePage === 'taverna' && <TavernaPage />}
+              {activePage === 'streamers' && <StreamersPage />}
               {activePage === 'recrutamento' && <RecruitmentPage />}
               {activePage === 'admin' && <AdminPage onNavigate={navigate} />}
             </motion.div>
@@ -98,8 +104,10 @@ function AppShell() {
                   ['inicio', 'Início'],
                   ['membros', 'Membros'],
                   ['eventos', 'Eventos'],
+                  ['forum', 'Fórum'],
                   ['regras', 'Regras'],
                   ['taverna', 'Taverna'],
+                  ['streamers', 'Streamers'],
                   ['recrutamento', 'Recrutamento'],
                   ['admin', 'Admin'],
                 ] as [GuildPage, string][]

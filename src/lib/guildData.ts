@@ -1,4 +1,4 @@
-export type GuildPage = 'inicio' | 'membros' | 'eventos' | 'regras' | 'taverna' | 'recrutamento' | 'admin';
+export type GuildPage = 'inicio' | 'membros' | 'eventos' | 'forum' | 'regras' | 'taverna' | 'streamers' | 'recrutamento' | 'admin';
 
 export type MemberRank = 'Mestre' | 'Assistente' | 'Oficial' | 'Membro' | 'Recruta';
 export type PlayFocus = 'PvP' | 'PvE' | 'Lifeskill' | 'Híbrido';
@@ -6,6 +6,84 @@ export type ApplicationStatus = 'pendente' | 'entrevista' | 'aprovado' | 'recusa
 export type ChatChannel = 'geral' | 'nodewar' | 'comercio';
 export type EventCategory = 'Node War' | 'Chefe Mundial' | 'Expedição Marítima' | 'Encontro' | 'Sorteio' | 'Jogador Destaque do Mês';
 export type EventImageKey = 'node_war' | 'garmoth' | 'vell' | 'banquet' | 'fortress';
+export type ForumCategory = 'Avisos' | 'Builds e Dúvidas' | 'Organizar Grupos' | 'Comunidade';
+
+export const FORUM_CATEGORIES: ForumCategory[] = [
+  'Avisos',
+  'Builds e Dúvidas',
+  'Organizar Grupos',
+  'Comunidade',
+];
+
+export const FORUM_CATEGORY_DESCRIPTIONS: Record<ForumCategory, string> = {
+  Avisos: 'Comunicados oficiais, escalas de guerra e decretos da liderança',
+  'Builds e Dúvidas': 'Dúvidas de classes, cristais, equipamentos e progressão no BDO',
+  'Organizar Grupos': 'Monte PTs para grind, Atoraxxion, chefes mundiais e expedições',
+  Comunidade: 'Discussões livres, dicas, eventos e interação entre famílias',
+};
+
+export interface ForumTopicRecord {
+  id: string;
+  title: string;
+  content: string;
+  category: ForumCategory;
+  authorUid: string;
+  authorName: string;
+  authorFamily: string;
+  authorRank: MemberRank;
+  bdoClass?: string;
+  groupSize?: number;
+  schedule?: string;
+  isPinned: boolean;
+  isLocked: boolean;
+  repliesCount: number;
+  isPublic: boolean;
+  createdAt?: Date | null;
+  updatedAt?: Date | null;
+}
+
+export interface ForumReplyRecord {
+  id: string;
+  topicId: string;
+  text: string;
+  authorUid: string;
+  authorName: string;
+  authorFamily: string;
+  authorRank: MemberRank;
+  createdAt?: Date | null;
+}
+
+export type StreamerTier = 'parceiro' | 'indicado';
+export type StreamerPlatform = 'Twitch' | 'YouTube' | 'Kick' | 'Outra';
+
+export const STREAMER_PLATFORMS: StreamerPlatform[] = ['Twitch', 'YouTube', 'Kick', 'Outra'];
+
+export interface StreamerRecord {
+  id: string;
+  name: string;
+  familyName?: string;
+  tier: StreamerTier;
+  platform: StreamerPlatform;
+  channelUrl: string;
+  description: string;
+  schedule?: string;
+  bdoClass?: string;
+  avatarUrl?: string;
+  bannerUrl?: string;
+  order: number;
+  isPublic: boolean;
+  updatedBy?: string;
+  updatedAt?: Date | null;
+}
+
+export function sanitizeExternalUrl(raw: string | undefined | null): string {
+  const clean = (raw ?? '').trim();
+  if (!clean) return '';
+  if (clean.startsWith('https://') || clean.startsWith('http://')) {
+    return clean;
+  }
+  return '';
+}
 
 export const ADMIN_EMAIL = 'reivarcanplay@gmail.com';
 
@@ -56,7 +134,8 @@ export const BDO_CLASSES = [
   'Maegu',
   'Scholar',
   'Dosa',
-  'Agente',
+  'Agent',
+  'Wukong',
 ] as const;
 
 export const CHAT_EMOTICONS = [
@@ -91,9 +170,16 @@ export interface GuildMemberRecord {
   gs: number;
   focus: PlayFocus;
   bio?: string;
+  avatarUrl?: string;
   isPublic: boolean;
   updatedAt?: Date | null;
   isLocalBaseline?: boolean;
+}
+
+export const LEADERSHIP_RANKS: MemberRank[] = ['Mestre', 'Assistente', 'Oficial'];
+
+export function isLeadershipRank(rank: MemberRank): boolean {
+  return rank === 'Mestre' || rank === 'Assistente' || rank === 'Oficial';
 }
 
 export interface RecruitmentAppRecord {
@@ -442,6 +528,19 @@ export const VALIDATION_LIMITS = {
   eventLocationMax: 60,
   eventDateMin: 4,
   eventDateMax: 40,
+  forumTitleMin: 3,
+  forumTitleMax: 100,
+  forumContentMin: 10,
+  forumContentMax: 2000,
+  forumScheduleMax: 80,
+  forumReplyMin: 1,
+  forumReplyMax: 1200,
+  streamerNameMin: 2,
+  streamerNameMax: 60,
+  streamerUrlMin: 8,
+  streamerUrlMax: 300,
+  streamerDescMax: 400,
+  streamerScheduleMax: 80,
 } as const;
 
 export function formatShortDate(date?: Date | null): string {

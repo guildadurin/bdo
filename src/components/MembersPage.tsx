@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -14,15 +15,19 @@ import {
 } from 'firebase/firestore';
 import {
   ArrowUpDown,
+  Crown,
   Edit3,
+  Loader2,
+  Lock,
   Plus,
   Search,
   Shield,
   Trash2,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteContent } from '../contexts/SiteContentContext';
 import { audioEngine } from '../lib/audio';
@@ -34,11 +39,15 @@ import {
   MEMBER_RANKS,
   RANK_ORDER,
   VALIDATION_LIMITS,
+  isLeadershipRank,
   normalizeRank,
+  type ApplicationStatus,
   type GuildMemberRecord,
+  type GuildPage,
   type MemberRank,
   type PlayFocus,
 } from '../lib/guildData';
+import { makeMediaRef, UPLOAD_PROFILES, uploadSiteMedia } from '../lib/mediaUpload';
 import { OrnateFrame } from './OrnateFrame';
 
 type FocusFilter = 'Todos' | PlayFocus;
@@ -54,6 +63,7 @@ interface MemberFormState {
   dp: string;
   focus: PlayFocus;
   bio: string;
+  avatarUrl: string;
 }
 
 const EMPTY_FORM: MemberFormState = {
@@ -66,18 +76,71 @@ const EMPTY_FORM: MemberFormState = {
   dp: '390',
   focus: 'PvP',
   bio: '',
+  avatarUrl: '',
 };
 
 const FOCUS_OPTIONS: FocusFilter[] = ['Todos', 'PvP', 'PvE', 'Lifeskill', 'Híbrido'];
 const RANK_OPTIONS: MemberRank[] = MEMBER_RANKS;
 
-export function MembersPage() {
-  const { user, isAdmin, signInWithGoogle, familyName: savedFamily } = useAuth();
-  const { pages } = useSiteContent();
+function LeadershipRankRing(rank: MemberRank): string {
+  if (rank === 'Mestre') return 'border-[#f0d28a] shadow-[0_0_24px_rgba(240,210,138,0.28)]';
+  if (rank === 'Assistente') return 'border-[#e6c678]/85 shadow-[0_0_18px_rgba(230,198,120,0.2)]';
+  return 'border-[#c9a14a]/70';
+}
+
+function MemberAvatar({
+  member,
+  resolvedUrl,
+  size = 'md',
+}: {
+  member: Pick<GuildMemberRecord, 'familyName' | 'rank' | 'avatarUrl'>;
+  resolvedUrl: string;
+  size?: 'sm' | 'md' | 'lg';
+}) {
+  const dims =
+    size === 'lg'
+      ? 'w-20 h-20 text-2xl'
+      : size === 'sm'
+        ? 'w-10 h-10 text-sm'
+        : 'w-16 h-16 text-xl';
+  const hasPhoto = Boolean(member.avatarUrl && member.avatarUrl.trim() && resolvedUrl);
+  const initial = (member.familyName.trim()[0] ?? 'D').toUpperCase();
+
+  return (
+    <div
+      className={`relative ${dims} rounded-full overflow-hidden shrink-0 border-2 bg-[#1a1510] flex items-center justify-center ${LeadershipRankRing(member.rank)}`}
+    >
+      {hasPhoto ? (
+        <img
+          src={resolvedUrl}
+          alt={`Foto de ${member.familyName}`}
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <span className="font-display font-semibold text-[#e6c678] select-none">
+          {initial}
+        </span>
+      )}
+    </div>
+  );
+}
+
+interface MembersPageProps {
+  onNavigate?: (page: GuildPage) => void;
+}
+
+export function MembersPage({ onNavigate }: MembersPageProps) {
+  const { user, authReady, isAdmin, signInWithGoogle, familyName: savedFamily } = useAuth();
+  const { pages, resolveUrl, registerUploadedMedia } = useSiteContent();
   const [members, setMembers] = useState<GuildMemberRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
+
+  const [checkingApproval, setCheckingApproval] = useState(false);
+  const [hasApprovedDoc, setHasApprovedDoc] = useState(false);
+  const [latestAppStatus, setLatestAppStatus] = useState<ApplicationStatus | null>(null);
 
   const [search, setSearch] = useState('');
   const [focusFilter, setFocusFilter] = useState<FocusFilter>('Todos');
@@ -90,6 +153,72 @@ export function MembersPage() {
   const [form, setForm] = useState<MemberFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const avatarFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setHasApprovedDoc(false);
+      setLatestAppStatus(null);
+      setCheckingApproval(false);
+      return;
+    }
+    if (isAdmin) {
+      setHasApprovedDoc(true);
+      setLatestAppStatus('aprovado');
+      setCheckingApproval(false);
+      return;
+    }
+
+    let cancelled = false;
+    const checkApproval = async () => {
+      setCheckingApproval(true);
+      try {
+        const [approvedSnap, appsSnap] = await Promise.all([
+          getDoc(doc(db, 'approvedUsers', user.uid)),
+          getDocs(
+            query(collection(db, 'applications'), where('ownerUid', '==', user.uid), limit(10))
+          ),
+        ]);
+        if (cancelled) return;
+        const approvedFlag =
+          approvedSnap.exists() && Boolean(approvedSnap.data()?.approved);
+        setHasApprovedDoc(approvedFlag);
+
+        const statuses = appsSnap.docs
+          .map((d) => ({
+            status: (d.data().status as ApplicationStatus) ?? 'pendente',
+            time: d.data().updatedAt?.toDate
+              ? d.data().updatedAt.toDate().getTime()
+              : d.data().createdAt?.toDate
+                ? d.data().createdAt.toDate().getTime()
+                : 0,
+          }))
+          .sort((a, b) => b.time - a.time);
+
+        if (statuses.some((s) => s.status === 'aprovado')) {
+          setLatestAppStatus('aprovado');
+        } else {
+          setLatestAppStatus(statuses[0]?.status ?? null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Erro ao verificar aprovação do candidato:', err);
+          setHasApprovedDoc(false);
+        }
+      } finally {
+        if (!cancelled) setCheckingApproval(false);
+      }
+    };
+
+    void checkApproval();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isAdmin]);
+
+  const canRegisterMember = isAdmin || hasApprovedDoc;
 
   const loadMembers = async () => {
     setLoading(true);
@@ -116,6 +245,7 @@ export function MembersPage() {
           gs: Number(data.gs ?? 0),
           focus: (data.focus as PlayFocus) ?? 'Híbrido',
           bio: data.bio ? String(data.bio) : undefined,
+          avatarUrl: data.avatarUrl ? String(data.avatarUrl) : undefined,
           isPublic: Boolean(data.isPublic),
           updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate() : null,
           isLocalBaseline: false,
@@ -188,6 +318,7 @@ export function MembersPage() {
   };
 
   const openCreateModal = () => {
+    if (!canRegisterMember) return;
     audioEngine.playSfx('open');
     setEditingMember(null);
     setForm({
@@ -212,6 +343,7 @@ export function MembersPage() {
       dp: String(member.dp),
       focus: member.focus,
       bio: member.bio ?? '',
+      avatarUrl: member.avatarUrl ?? '',
     });
     setFormError(null);
     setModalOpen(true);
@@ -255,6 +387,18 @@ export function MembersPage() {
           : form.rank;
     const gs = GS_FORMULA(ap, aap, dp);
 
+    const cleanAvatarUrl = form.avatarUrl.trim().slice(0, 500);
+    if (
+      cleanAvatarUrl &&
+      !cleanAvatarUrl.startsWith('media://') &&
+      !cleanAvatarUrl.startsWith('https://') &&
+      !cleanAvatarUrl.startsWith('http://') &&
+      !cleanAvatarUrl.startsWith('/')
+    ) {
+      setFormError('A foto de perfil deve ser enviada por upload ou usar uma URL válida.');
+      return;
+    }
+
     setSaving(true);
     try {
       if (editingMember && !editingMember.isLocalBaseline) {
@@ -263,7 +407,7 @@ export function MembersPage() {
           familyName: family,
           characterName: charName,
           bdoClass: form.bdoClass,
-          ...(isAdmin ? { rank: safeRank } : {}),
+          ...(isAdmin ? { rank: safeRank, avatarUrl: cleanAvatarUrl } : {}),
           ap,
           aap,
           dp,
@@ -273,6 +417,11 @@ export function MembersPage() {
           updatedAt: serverTimestamp(),
         });
       } else {
+        if (!canRegisterMember) {
+          setFormError('Sua candidatura precisa ser aprovada pelo administrador para cadastrar sua ficha.');
+          setSaving(false);
+          return;
+        }
         const safeId = `mem_${user.uid.slice(0, 8)}_${Date.now()}`;
         const docRef = doc(db, 'members', safeId);
         await setDoc(docRef, {
@@ -287,6 +436,7 @@ export function MembersPage() {
           gs,
           focus: form.focus,
           bio,
+          ...(isAdmin && cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
           isPublic: true,
           updatedAt: serverTimestamp(),
         });
@@ -337,6 +487,19 @@ export function MembersPage() {
     return list;
   }, [members, search, focusFilter, rankFilter, sortBy]);
 
+  const leadershipMembers = useMemo(
+    () =>
+      filteredMembers
+        .filter((m) => isLeadershipRank(m.rank))
+        .sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank] || b.gs - a.gs),
+    [filteredMembers]
+  );
+
+  const regularMembers = useMemo(
+    () => filteredMembers.filter((m) => !isLeadershipRank(m.rank)),
+    [filteredMembers]
+  );
+
   const summary = useMemo(() => {
     if (members.length === 0) return { avgGs: 0, maxGs: 0, pvpCount: 0 };
     const totalGs = members.reduce((acc, m) => acc + m.gs, 0);
@@ -380,11 +543,27 @@ export function MembersPage() {
           {user ? (
             <button
               type="button"
+              disabled={!canRegisterMember || checkingApproval}
               onClick={openCreateModal}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer whitespace-nowrap"
+              title={
+                checkingApproval
+                  ? 'Verificando status da candidatura...'
+                  : canRegisterMember
+                    ? 'Cadastrar sua ficha na Guilda Durin'
+                    : 'Disponível somente após aprovação da sua candidatura pelo administrador'
+              }
+              className={`inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
+                canRegisterMember && !checkingApproval
+                  ? 'bg-[#c9a14a] text-[#090807] hover:bg-[#e6c678] cursor-pointer'
+                  : 'bg-[#1c1813] text-[#8e8474] border border-[#c9a14a]/24 cursor-not-allowed opacity-80'
+              }`}
             >
-              <Plus className="w-4 h-4" />
-              Cadastrar minha ficha
+              {canRegisterMember && !checkingApproval ? (
+                <Plus className="w-4 h-4" />
+              ) : (
+                <Lock className="w-4 h-4" />
+              )}
+              {checkingApproval ? 'Verificando aprovação...' : 'Cadastrar minha ficha'}
             </button>
           ) : (
             <button
@@ -401,6 +580,44 @@ export function MembersPage() {
           )}
         </div>
       </div>
+
+      {/* Approval status notice for logged-in unapproved users */}
+      {user && !isAdmin && !checkingApproval && !canRegisterMember && (
+        <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-[#c9a14a]/28 bg-[#14110d] px-4 py-3 text-xs text-[#cfc6b6]">
+          <div className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-[#c9a14a] shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              {latestAppStatus === null && (
+                <>O botão <strong className="text-[#f2ece1]">Cadastrar minha ficha</strong> é liberado somente após o administrador aprovar sua candidatura no Recrutamento.</>
+              )}
+              {latestAppStatus === 'pendente' && (
+                <>Sua candidatura está <strong className="text-[#e6c678]">em análise</strong>. Assim que for aprovada pelo administrador, você poderá cadastrar sua ficha.</>
+              )}
+              {latestAppStatus === 'entrevista' && (
+                <>Sua candidatura está na etapa de <strong className="text-[#e6c678]">entrevista</strong>. Aguarde a aprovação final para liberar o cadastro da ficha.</>
+              )}
+              {latestAppStatus === 'recusado' && (
+                <>Sua última candidatura foi <strong className="text-[#e07a7a]">recusada</strong>. Você pode enviar uma nova solicitação na aba de Recrutamento.</>
+              )}
+              {latestAppStatus === 'aprovado' && (
+                <>Sua candidatura consta como aprovada, mas a liberação ainda não foi sincronizada. Peça ao administrador para clicar em <strong className="text-[#e6c678]">Sincronizar aprovações</strong> no Painel Administrativo.</>
+              )}
+            </p>
+          </div>
+          {onNavigate && (latestAppStatus === null || latestAppStatus === 'recusado') && (
+            <button
+              type="button"
+              onClick={() => {
+                audioEngine.playSfx('nav');
+                onNavigate('recrutamento');
+              }}
+              className="px-3.5 py-2 border border-[#c9a14a]/45 text-[#e6c678] hover:border-[#e6c678] whitespace-nowrap cursor-pointer shrink-0 self-start sm:self-auto"
+            >
+              Ir para Recrutamento
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Summary metrics strip */}
       <div className="grid grid-cols-2 md:grid-cols-4 border border-[#c9a14a]/22 bg-[#12100d]/92 mb-8">
@@ -506,89 +723,175 @@ export function MembersPage() {
         </div>
       </div>
 
-      {/* Member Table (Desktop) / Stacked Rows (Mobile) */}
-      <OrnateFrame className="overflow-hidden">
-        {loading ? (
-          <div className="py-16 text-center text-sm text-[#a69c8c]">
-            Carregando registro de famílias da Fortaleza...
-          </div>
-        ) : filteredMembers.length === 0 ? (
-          <div className="py-16 text-center px-6">
-            <p className="font-display text-lg text-[#f2ece1] mb-2">
-              Nenhum guerreiro encontrado
-            </p>
-            <p className="text-sm text-[#a69c8c]">
-              Ajuste os filtros de foco, patente ou termo de busca.
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#c9a14a]/22 bg-[#16130f] text-xs font-medium text-[#c9a14a]">
-                  <th className="py-3.5 px-5 whitespace-nowrap">Família</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Personagem · Classe</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Patente</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Foco</th>
-                  <th className="py-3.5 px-4 text-right whitespace-nowrap">PA</th>
-                  <th className="py-3.5 px-4 text-right whitespace-nowrap">AAP</th>
-                  <th className="py-3.5 px-4 text-right whitespace-nowrap">PD</th>
-                  <th className="py-3.5 px-5 text-right whitespace-nowrap">GS</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#c9a14a]/12 text-sm">
-                {filteredMembers.map((member) => (
-                  <tr
-                    key={member.id}
-                    onClick={() => {
-                      audioEngine.playSfx('open');
-                      setSelectedMember(member);
-                    }}
-                    className="hover:bg-[#c9a14a]/[0.06] transition-colors cursor-pointer"
-                  >
-                    <td className="py-4 px-5 font-medium text-[#f2ece1] whitespace-nowrap">
-                      {member.familyName}
-                    </td>
-                    <td className="py-4 px-4 text-[#cfc6b6] whitespace-nowrap">
-                      {member.characterName}
-                      <span className="text-[#847a6b] mx-2">·</span>
-                      <span className="text-[#a69c8c]">{member.bdoClass}</span>
-                    </td>
-                    <td className="py-4 px-4 whitespace-nowrap">
-                      <span
-                        className={
-                          member.rank === 'Mestre'
-                            ? 'text-[#f0d28a] font-medium'
-                            : member.rank === 'Assistente' || member.rank === 'Oficial'
-                              ? 'text-[#e6c678]'
-                              : 'text-[#bfb5a5]'
-                        }
+      {/* Highlighted Leadership Section + Separate Regular Members Spreadsheet */}
+      {loading ? (
+        <OrnateFrame className="py-16 text-center text-sm text-[#a69c8c]">
+          Carregando registro de famílias da Fortaleza...
+        </OrnateFrame>
+      ) : filteredMembers.length === 0 ? (
+        <OrnateFrame className="py-16 text-center px-6">
+          <p className="font-display text-lg text-[#f2ece1] mb-2">
+            Nenhum guerreiro encontrado
+          </p>
+          <p className="text-sm text-[#a69c8c]">
+            Ajuste os filtros de foco, patente ou termo de busca.
+          </p>
+        </OrnateFrame>
+      ) : (
+        <div className="space-y-8">
+          {/* Leadership Highlight Block (Mestre, Assistente, Oficial) */}
+          {leadershipMembers.length > 0 && (
+            <OrnateFrame className="overflow-hidden border-[#c9a14a]/45 bg-gradient-to-b from-[#1a150e]/95 to-[#12100d]/95">
+              <div className="px-6 py-4 border-b border-[#c9a14a]/28 bg-[#17120c] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Crown className="w-4 h-4 text-[#f0d28a]" />
+                  <h2 className="font-display text-lg md:text-xl font-semibold text-[#f0d28a]">
+                    Liderança da Guilda
+                  </h2>
+                  <span className="text-xs text-[#a69c8c]">
+                    · Mestre, Assistente e Oficiais ({leadershipMembers.length})
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-5 md:p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {leadershipMembers.map((member) => {
+                  const avatarSrc = member.avatarUrl ? resolveUrl(member.avatarUrl, '') : '';
+                  const isMaster = member.rank === 'Mestre';
+                  return (
+                    <div
+                      key={member.id}
+                      onClick={() => {
+                        audioEngine.playSfx('open');
+                        setSelectedMember(member);
+                      }}
+                      className={`group relative flex flex-col justify-between p-5 border transition-colors cursor-pointer ${
+                        isMaster
+                          ? 'border-[#f0d28a]/55 bg-[#1b150d] hover:border-[#f0d28a]'
+                          : 'border-[#c9a14a]/30 bg-[#15120d] hover:border-[#e6c678]/65'
+                      }`}
+                    >
+                      <div className="flex items-center gap-4">
+                        <MemberAvatar member={member} resolvedUrl={avatarSrc} size="md" />
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className={`text-xs font-medium tracking-wide mb-0.5 ${
+                              isMaster ? 'text-[#f0d28a]' : 'text-[#e6c678]'
+                            }`}
+                          >
+                            {member.rank} · {member.focus}
+                          </p>
+                          <h3 className="font-display text-lg font-semibold text-[#f2ece1] truncate group-hover:text-[#e6c678] transition-colors">
+                            {member.familyName}
+                          </h3>
+                          <p className="text-xs text-[#a69c8c] truncate">
+                            {member.characterName} · {member.bdoClass}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 pt-3.5 border-t border-[#c9a14a]/16 flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-3 font-mono tabular-nums text-[#cfc6b6]">
+                          <span>PA {member.ap}</span>
+                          <span>AAP {member.aap}</span>
+                          <span>PD {member.dp}</span>
+                        </div>
+                        <span className="font-mono font-semibold tabular-nums text-[#f0d28a]">
+                          {member.gs} GS
+                        </span>
+                      </div>
+
+                      {isAdmin && !member.isLocalBaseline && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditModal(member);
+                          }}
+                          className="mt-3 w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 border border-[#c9a14a]/32 text-[11px] text-[#e6c678] hover:border-[#e6c678] hover:bg-[#c9a14a]/10 transition-colors cursor-pointer"
+                        >
+                          <Upload className="w-3 h-3" />
+                          {member.avatarUrl ? 'Trocar foto / editar' : 'Adicionar foto de perfil'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </OrnateFrame>
+          )}
+
+          {/* Regular Members Spreadsheet (Membro e Recruta) */}
+          {regularMembers.length > 0 && (
+            <OrnateFrame className="overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#c9a14a]/20 bg-[#14110d] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Shield className="w-4 h-4 text-[#c9a14a]" />
+                  <h2 className="font-display text-lg font-semibold text-[#f2ece1]">
+                    Membros e Recrutas
+                  </h2>
+                  <span className="text-xs text-[#a69c8c]">({regularMembers.length})</span>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#c9a14a]/22 bg-[#16130f] text-xs font-medium text-[#c9a14a]">
+                      <th className="py-3.5 px-5 whitespace-nowrap">Família</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap">Personagem · Classe</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap">Patente</th>
+                      <th className="py-3.5 px-4 whitespace-nowrap">Foco</th>
+                      <th className="py-3.5 px-4 text-right whitespace-nowrap">PA</th>
+                      <th className="py-3.5 px-4 text-right whitespace-nowrap">AAP</th>
+                      <th className="py-3.5 px-4 text-right whitespace-nowrap">PD</th>
+                      <th className="py-3.5 px-5 text-right whitespace-nowrap">GS</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#c9a14a]/12 text-sm">
+                    {regularMembers.map((member) => (
+                      <tr
+                        key={member.id}
+                        onClick={() => {
+                          audioEngine.playSfx('open');
+                          setSelectedMember(member);
+                        }}
+                        className="hover:bg-[#c9a14a]/[0.06] transition-colors cursor-pointer"
                       >
-                        {member.rank}
-                      </span>
-                    </td>
-                    <td className="py-4 px-4 text-[#a69c8c] whitespace-nowrap">
-                      {member.focus}
-                    </td>
-                    <td className="py-4 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
-                      {member.ap}
-                    </td>
-                    <td className="py-4 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
-                      {member.aap}
-                    </td>
-                    <td className="py-4 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
-                      {member.dp}
-                    </td>
-                    <td className="py-4 px-5 text-right font-mono font-semibold tabular-nums text-[#e6c678]">
-                      {member.gs}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </OrnateFrame>
+                        <td className="py-4 px-5 font-medium text-[#f2ece1] whitespace-nowrap">
+                          {member.familyName}
+                        </td>
+                        <td className="py-4 px-4 text-[#cfc6b6] whitespace-nowrap">
+                          {member.characterName}
+                          <span className="text-[#847a6b] mx-2">·</span>
+                          <span className="text-[#a69c8c]">{member.bdoClass}</span>
+                        </td>
+                        <td className="py-4 px-4 whitespace-nowrap text-[#bfb5a5]">
+                          {member.rank}
+                        </td>
+                        <td className="py-4 px-4 text-[#a69c8c] whitespace-nowrap">
+                          {member.focus}
+                        </td>
+                        <td className="py-4 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
+                          {member.ap}
+                        </td>
+                        <td className="py-4 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
+                          {member.aap}
+                        </td>
+                        <td className="py-4 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
+                          {member.dp}
+                        </td>
+                        <td className="py-4 px-5 text-right font-mono font-semibold tabular-nums text-[#e6c678]">
+                          {member.gs}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </OrnateFrame>
+          )}
+        </div>
+      )}
 
       {/* Member Detail Modal */}
       <AnimatePresence>
@@ -610,16 +913,25 @@ export function MembersPage() {
             >
               <OrnateFrame className="p-7 bg-[#14110d]">
                 <div className="flex items-start justify-between gap-4 mb-5">
-                  <div>
-                    <p className="text-xs text-[#c9a14a] mb-1">
-                      {selectedMember.rank} · {selectedMember.focus}
-                    </p>
-                    <h2 className="font-display text-2xl font-semibold text-[#f2ece1]">
-                      {selectedMember.familyName}
-                    </h2>
-                    <p className="text-sm text-[#a69c8c] mt-0.5">
-                      {selectedMember.characterName} · {selectedMember.bdoClass}
-                    </p>
+                  <div className="flex items-center gap-4">
+                    {(isLeadershipRank(selectedMember.rank) || selectedMember.avatarUrl) && (
+                      <MemberAvatar
+                        member={selectedMember}
+                        resolvedUrl={selectedMember.avatarUrl ? resolveUrl(selectedMember.avatarUrl, '') : ''}
+                        size="lg"
+                      />
+                    )}
+                    <div>
+                      <p className="text-xs text-[#c9a14a] mb-1">
+                        {selectedMember.rank} · {selectedMember.focus}
+                      </p>
+                      <h2 className="font-display text-2xl font-semibold text-[#f2ece1]">
+                        {selectedMember.familyName}
+                      </h2>
+                      <p className="text-sm text-[#a69c8c] mt-0.5">
+                        {selectedMember.characterName} · {selectedMember.bdoClass}
+                      </p>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -837,6 +1149,89 @@ export function MembersPage() {
                       />
                     </div>
                   </div>
+
+                  {isAdmin && isLeadershipRank(form.rank) && (
+                    <div className="p-4 border border-[#c9a14a]/28 bg-[#0f0c09] space-y-3">
+                      <label className="block text-xs text-[#e6c678]">
+                        Foto de perfil ({form.rank})
+                      </label>
+                      <div className="flex items-center gap-4">
+                        <MemberAvatar
+                          member={{
+                            familyName: form.familyName || 'D',
+                            rank: form.rank,
+                            avatarUrl: form.avatarUrl,
+                          }}
+                          resolvedUrl={form.avatarUrl ? resolveUrl(form.avatarUrl, '') : ''}
+                          size="md"
+                        />
+                        <div className="flex-1 space-y-2">
+                          <input
+                            ref={avatarFileRef}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (ev) => {
+                              const file = ev.target.files?.[0];
+                              ev.target.value = '';
+                              if (!file || !user || !isAdmin) return;
+                              setFormError(null);
+                              setUploadingAvatar(true);
+                              try {
+                                const rec = await uploadSiteMedia({
+                                  slotId: `mbr_av_${editingMember?.id ?? Date.now()}`,
+                                  file,
+                                  uid: user.uid,
+                                  profile: UPLOAD_PROFILES.avatar,
+                                });
+                                registerUploadedMedia(rec);
+                                setForm((prev) => ({ ...prev, avatarUrl: makeMediaRef(rec.id) }));
+                                audioEngine.playSfx('confirm');
+                              } catch (err) {
+                                setFormError(
+                                  err instanceof Error ? err.message : 'Falha ao enviar foto de perfil.'
+                                );
+                              } finally {
+                                setUploadingAvatar(false);
+                              }
+                            }}
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={uploadingAvatar}
+                              onClick={() => avatarFileRef.current?.click()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] cursor-pointer disabled:opacity-50"
+                            >
+                              {uploadingAvatar ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5" />
+                              )}
+                              {uploadingAvatar ? 'Enviando...' : 'Fazer upload'}
+                            </button>
+                            {form.avatarUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setForm((prev) => ({ ...prev, avatarUrl: '' }))}
+                                className="px-2.5 py-1.5 border border-[#9e2424]/45 text-xs text-[#e07a7a] hover:bg-[#9e2424]/20 cursor-pointer"
+                              >
+                                Remover foto
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="text"
+                            maxLength={500}
+                            placeholder="ou cole https://..."
+                            value={form.avatarUrl}
+                            onChange={(e) => setForm({ ...form, avatarUrl: e.target.value })}
+                            className="w-full px-3 py-1.5 bg-[#090807] border border-[#c9a14a]/24 text-xs text-[#f2ece1]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   <div>
                     <label className="block text-xs text-[#c9a14a] mb-1.5">

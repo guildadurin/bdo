@@ -80,6 +80,7 @@
         "gs": { "type": "integer" },
         "focus": { "type": "string", "enum": ["PvP", "PvE", "Lifeskill", "Híbrido"] },
         "bio": { "type": "string", "maxLength": 240 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
         "isPublic": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -245,6 +246,79 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "caption", "category", "imageRef", "order", "isPublic", "updatedBy", "updatedAt"]
+    },
+    "ApprovedUser": {
+      "title": "ApprovedUser",
+      "description": "Registro autoritativo gerado pelo administrador para liberar o cadastro de ficha de membros aprovados",
+      "type": "object",
+      "properties": {
+        "approved": { "type": "boolean" },
+        "applicationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "approvedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["approved", "applicationId", "approvedBy", "updatedAt"]
+    },
+    "ForumTopic": {
+      "title": "ForumTopic",
+      "description": "Tópico do fórum da Guilda Durin para avisos, dúvidas de builds, organização de grupos e comunidade",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "content": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["Avisos", "Builds e Dúvidas", "Organizar Grupos", "Comunidade"] },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorFamily": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorRank": { "type": "string", "enum": ["Mestre", "Assistente", "Oficial", "Membro", "Recruta"] },
+        "bdoClass": { "type": "string", "maxLength": 40 },
+        "groupSize": { "type": "integer" },
+        "schedule": { "type": "string", "maxLength": 80 },
+        "isPinned": { "type": "boolean" },
+        "isLocked": { "type": "boolean" },
+        "repliesCount": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "content", "category", "authorUid", "authorName", "authorFamily", "authorRank", "isPinned", "isLocked", "repliesCount", "isPublic", "createdAt", "updatedAt"]
+    },
+    "ForumReply": {
+      "title": "ForumReply",
+      "description": "Resposta em tempo real em um tópico do fórum da Guilda Durin",
+      "type": "object",
+      "properties": {
+        "topicId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorFamily": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorRank": { "type": "string", "enum": ["Mestre", "Assistente", "Oficial", "Membro", "Recruta"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["topicId", "text", "authorUid", "authorName", "authorFamily", "authorRank", "createdAt"]
+    },
+    "Streamer": {
+      "title": "Streamer",
+      "description": "Streamer parceiro ou indicado pela Guilda Durin com suporte a foto de perfil e banner de destaque",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "familyName": { "type": "string", "maxLength": 40 },
+        "tier": { "type": "string", "enum": ["parceiro", "indicado"] },
+        "platform": { "type": "string", "enum": ["Twitch", "YouTube", "Kick", "Outra"] },
+        "channelUrl": { "type": "string", "minLength": 8, "maxLength": 300, "pattern": "^https?://.*" },
+        "description": { "type": "string", "maxLength": 400 },
+        "schedule": { "type": "string", "maxLength": 80 },
+        "bdoClass": { "type": "string", "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "bannerUrl": { "type": "string", "maxLength": 500 },
+        "order": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "tier", "platform", "channelUrl", "description", "order", "isPublic", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -287,6 +361,22 @@
     "/eventAlbum/{photoId}": {
       "schema": { "$ref": "#/entities/EventAlbumPhoto" },
       "description": "Álbum público de imagens de eventos da Guilda Durin"
+    },
+    "/approvedUsers/{userId}": {
+      "schema": { "$ref": "#/entities/ApprovedUser" },
+      "description": "Registro autoritativo de usuários cuja candidatura foi aprovada pelo administrador"
+    },
+    "/forumTopics/{topicId}": {
+      "schema": { "$ref": "#/entities/ForumTopic" },
+      "description": "Tópicos públicos do fórum da comunidade em tempo real"
+    },
+    "/forumTopics/{topicId}/replies/{replyId}": {
+      "schema": { "$ref": "#/entities/ForumReply" },
+      "description": "Respostas em tempo real dos tópicos do fórum"
+    },
+    "/streamers/{streamerId}": {
+      "schema": { "$ref": "#/entities/Streamer" },
+      "description": "Streamers parceiros (destacados) e indicados pela Guilda Durin"
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },

@@ -122,7 +122,7 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
         getDoc(doc(db, 'siteContent', 'home')),
         getDoc(doc(db, 'siteContent', 'pages')),
         getDocs(query(collection(db, 'guildRules'), where('isPublic', '==', true), limit(30))),
-        getDocs(query(collection(db, 'siteMedia'), where('isPublic', '==', true), limit(30))),
+        getDocs(query(collection(db, 'siteMedia'), where('isPublic', '==', true), limit(60))),
       ]);
 
       if (mediaSnap.status === 'fulfilled') {
