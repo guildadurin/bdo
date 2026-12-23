@@ -170,7 +170,7 @@ export function EventAlbumSection({ compact = false, hideHeader = false }: Event
         );
       setPhotos(list);
     } catch (error) {
-      console.error('Erro ao carregar álbum de eventos:', error);
+      console.error('Erro ao carregar álbum da guilda:', error);
     } finally {
       setLoading(false);
     }
@@ -338,7 +338,7 @@ export function EventAlbumSection({ compact = false, hideHeader = false }: Event
       }
       await loadAlbum();
       flashOk(
-        `${added} ${added === 1 ? 'foto adicionada' : 'fotos adicionadas'} ao álbum de eventos.`
+        `${added} ${added === 1 ? 'foto adicionada' : 'fotos adicionadas'} ao álbum da guilda.`
       );
     } catch (error) {
       flashErr(error instanceof Error ? error.message : 'Não foi possível enviar as imagens.');
@@ -508,7 +508,7 @@ export function EventAlbumSection({ compact = false, hideHeader = false }: Event
               Álbum da Irmandade
             </p>
             <h2 className={`font-display font-semibold text-[#f2ece1] ${compact ? 'text-xl' : 'text-2xl md:text-4xl'}`}>
-              Álbum de Imagens de Eventos
+              Álbum de Imagens da Guilda
             </h2>
             <p className="text-sm text-[#bfb5a5] mt-1">
               {isAdmin
@@ -591,7 +591,7 @@ export function EventAlbumSection({ compact = false, hideHeader = false }: Event
       {/* Drag Overlay hint for Admin */}
       {isAdmin && dragging && (
         <div className="border-2 border-dashed border-[#e6c678] bg-[#19150f]/90 py-8 text-center text-sm text-[#e6c678]">
-          Solte as imagens aqui para adicionar ao álbum de eventos
+          Solte as imagens aqui para adicionar ao álbum da guilda
         </div>
       )}
 
@@ -603,7 +603,7 @@ export function EventAlbumSection({ compact = false, hideHeader = false }: Event
       ) : photos.length === 0 ? (
         <OrnateFrame className="py-14 px-6 text-center space-y-4">
           <p className="font-display text-lg text-[#f2ece1]">
-            O álbum de eventos ainda está vazio
+            O álbum da guilda ainda está vazio
           </p>
           <p className="text-sm text-[#a69c8c] max-w-md mx-auto">
             {isAdmin

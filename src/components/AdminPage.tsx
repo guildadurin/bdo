@@ -2511,7 +2511,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   : 'bg-[#12100d] text-[#cfc6b6] border-[#c9a14a]/22 hover:border-[#c9a14a]/50'
               }`}
             >
-              Álbum de Imagens de Eventos (Álbum da Irmandade)
+              Álbum de Imagens da Guilda (Álbum da Irmandade)
             </button>
           </div>
 

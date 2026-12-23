@@ -246,7 +246,7 @@ export function EventsPage() {
             {activeTab === 'galeria' ? pages.eventsEyebrow : 'Álbum da Irmandade'}
           </p>
           <h1 className="font-display text-3xl md:text-5xl font-semibold text-[#f2ece1] mb-3">
-            {activeTab === 'galeria' ? pages.eventsTitle : 'Álbum de Imagens de Eventos'}
+            {activeTab === 'galeria' ? pages.eventsTitle : 'Álbum de Imagens da Guilda'}
           </h1>
           <p className="text-sm md:text-base text-[#bfb5a5] max-w-2xl">
             {activeTab === 'galeria'
@@ -276,7 +276,7 @@ export function EventsPage() {
       {/* Dedicated View Switcher separating Galeria de Eventos from Álbum de Imagens */}
       <div
         role="tablist"
-        aria-label="Alternar entre Galeria de Eventos e Álbum de Imagens"
+        aria-label="Alternar entre Galeria de Eventos e Álbum de Imagens da Guilda"
         className="flex flex-wrap items-center gap-2 mb-10 pb-6 border-b border-[#c9a14a]/20"
       >
         <button
@@ -309,7 +309,7 @@ export function EventsPage() {
               : 'bg-[#12100d] text-[#cfc6b6] border-[#c9a14a]/22 hover:border-[#c9a14a]/50 hover:text-[#f2ece1]'
           }`}
         >
-          Álbum de Imagens de Eventos
+          Álbum de Imagens da Guilda
         </button>
       </div>
 
@@ -349,8 +349,8 @@ export function EventsPage() {
               </p>
               <p className="text-sm text-[#a69c8c] max-w-md mx-auto">
                 {filter === 'Jogador Destaque'
-                  ? 'Publicações do Álbum de Imagens são independentes e não aparecem aqui. Publique um registro na categoria Jogador Destaque dentro da Galeria de Eventos.'
-                  : 'Publicações do Álbum de Imagens são independentes e não aparecem nesta galeria.'}
+                  ? 'Publicações do Álbum de Imagens da Guilda são independentes e não aparecem aqui. Publique um registro na categoria Jogador Destaque dentro da Galeria de Eventos.'
+                  : 'Publicações do Álbum de Imagens da Guilda são independentes e não aparecem nesta galeria.'}
               </p>
               {isAdmin && (
                 <button
