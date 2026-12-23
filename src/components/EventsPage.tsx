@@ -10,7 +10,7 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { Calendar, Loader2, MapPin, Plus, Trash2, Upload, Users, X } from 'lucide-react';
+import { Calendar, Crown, Loader2, MapPin, Plus, Trash2, Upload, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteContent } from '../contexts/SiteContentContext';
@@ -20,6 +20,7 @@ import {
   BASELINE_EVENTS,
   VALIDATION_LIMITS,
   getEventSceneLabel,
+  normalizeEventCategory,
   resolveEventImage,
   type EventCategory,
   type EventImageKey,
@@ -30,6 +31,7 @@ import { EventAlbumSection } from './EventAlbumSection';
 import { OrnateFrame } from './OrnateFrame';
 
 type CategoryFilter = 'Todos' | EventCategory;
+type EventsViewTab = 'galeria' | 'album';
 
 const CATEGORIES: CategoryFilter[] = [
   'Todos',
@@ -38,13 +40,14 @@ const CATEGORIES: CategoryFilter[] = [
   'Expedição Marítima',
   'Encontro',
   'Sorteio',
-  'Jogador Destaque do Mês',
+  'Jogador Destaque',
 ];
 
 export function EventsPage() {
   const { user, isAdmin } = useAuth();
   const { pages, mediaMap, registerUploadedMedia } = useSiteContent();
   const [customEvents, setCustomEvents] = useState<GuildEventRecord[]>([]);
+  const [activeTab, setActiveTab] = useState<EventsViewTab>('galeria');
   const [filter, setFilter] = useState<CategoryFilter>('Todos');
   const [activeEvent, setActiveEvent] = useState<GuildEventRecord | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -70,28 +73,35 @@ export function EventsPage() {
       const q = query(
         collection(db, 'events'),
         where('isPublic', '==', true),
-        limit(40)
+        limit(60)
       );
       const snap = await getDocs(q);
-      const rows: GuildEventRecord[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          authorUid: String(data.authorUid ?? ''),
-          title: String(data.title ?? ''),
-          category: (data.category as EventCategory) ?? 'Node War',
-          eventDate: String(data.eventDate ?? ''),
-          location: String(data.location ?? ''),
-          summary: String(data.summary ?? ''),
-          participantsCount: Number(data.participantsCount ?? 1),
-          imageKey: (data.imageKey as EventImageKey) ?? 'node_war',
-          sceneLabel: data.sceneLabel ? String(data.sceneLabel) : undefined,
-          imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
-          isPublic: Boolean(data.isPublic),
-          createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : null,
-          isLocalBaseline: false,
-        };
-      });
+      const rows: GuildEventRecord[] = snap.docs
+        .filter((d) => {
+          const data = d.data();
+          const imgRef = String(data.imageUrl ?? '');
+          return !d.id.startsWith('alb_') && !imgRef.includes('alb_img_');
+        })
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            authorUid: String(data.authorUid ?? ''),
+            title: String(data.title ?? ''),
+            category: normalizeEventCategory(data.category),
+            eventDate: String(data.eventDate ?? ''),
+            location: String(data.location ?? ''),
+            summary: String(data.summary ?? ''),
+            participantsCount: Number(data.participantsCount ?? 1),
+            imageKey: (data.imageKey as EventImageKey) ?? 'node_war',
+            sceneLabel: data.sceneLabel ? String(data.sceneLabel) : undefined,
+            imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
+            isPublic: Boolean(data.isPublic),
+            createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : null,
+            isLocalBaseline: false,
+          };
+        })
+        .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
       setCustomEvents(rows);
     } catch (error) {
       console.error('Erro ao buscar crônicas de eventos:', error);
@@ -200,6 +210,10 @@ export function EventsPage() {
       setSceneLabel('');
       setImageUrl('');
       setShowCreate(false);
+      setActiveTab('galeria');
+      if (filter !== 'Todos' && filter !== category) {
+        setFilter('Todos');
+      }
       await loadEvents();
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'events');
@@ -226,24 +240,29 @@ export function EventsPage() {
 
   return (
     <section className="relative z-10 max-w-[1200px] mx-auto px-5 md:px-8 py-14 md:py-20">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-8">
         <div>
           <p className="text-xs tracking-[0.2em] text-[#c9a14a] mb-2">
-            {pages.eventsEyebrow}
+            {activeTab === 'galeria' ? pages.eventsEyebrow : 'Álbum da Irmandade'}
           </p>
           <h1 className="font-display text-3xl md:text-5xl font-semibold text-[#f2ece1] mb-3">
-            {pages.eventsTitle}
+            {activeTab === 'galeria' ? pages.eventsTitle : 'Álbum de Imagens de Eventos'}
           </h1>
           <p className="text-sm md:text-base text-[#bfb5a5] max-w-2xl">
-            {pages.eventsSubtitle}
+            {activeTab === 'galeria'
+              ? pages.eventsSubtitle
+              : 'Acervo independente de fotos e capturas enviadas pela guilda, separado das crônicas oficiais da galeria.'}
           </p>
         </div>
 
-        {isAdmin && (
+        {isAdmin && activeTab === 'galeria' && (
           <button
             type="button"
             onClick={() => {
               audioEngine.playSfx('open');
+              if (filter !== 'Todos') {
+                setCategory(filter);
+              }
               setShowCreate(true);
             }}
             className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer whitespace-nowrap self-start md:self-auto"
@@ -254,121 +273,206 @@ export function EventsPage() {
         )}
       </div>
 
-      {/* Category Filter Buttons */}
-      <div className="flex flex-wrap items-center gap-1 p-1 bg-[#14110d] border border-[#c9a14a]/20 w-fit mb-10">
-        {CATEGORIES.map((cat) => (
-          <button
-            key={cat}
-            type="button"
-            onClick={() => {
-              audioEngine.playSfx('click');
-              setFilter(cat);
-            }}
-            className={`px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              filter === cat
-                ? 'bg-[#c9a14a] text-[#090807]'
-                : 'text-[#bfb5a5] hover:text-[#f2ece1]'
-            }`}
-          >
-            {cat}
-          </button>
-        ))}
+      {/* Dedicated View Switcher separating Galeria de Eventos from Álbum de Imagens */}
+      <div
+        role="tablist"
+        aria-label="Alternar entre Galeria de Eventos e Álbum de Imagens"
+        className="flex flex-wrap items-center gap-2 mb-10 pb-6 border-b border-[#c9a14a]/20"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'galeria'}
+          onClick={() => {
+            audioEngine.playSfx('nav');
+            setActiveTab('galeria');
+          }}
+          className={`px-5 py-2.5 text-sm font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'galeria'
+              ? 'bg-[#c9a14a] text-[#090807] border-[#c9a14a] font-semibold'
+              : 'bg-[#12100d] text-[#cfc6b6] border-[#c9a14a]/22 hover:border-[#c9a14a]/50 hover:text-[#f2ece1]'
+          }`}
+        >
+          Galeria de Eventos
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'album'}
+          onClick={() => {
+            audioEngine.playSfx('nav');
+            setActiveTab('album');
+          }}
+          className={`px-5 py-2.5 text-sm font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+            activeTab === 'album'
+              ? 'bg-[#c9a14a] text-[#090807] border-[#c9a14a] font-semibold'
+              : 'bg-[#12100d] text-[#cfc6b6] border-[#c9a14a]/22 hover:border-[#c9a14a]/50 hover:text-[#f2ece1]'
+          }`}
+        >
+          Álbum de Imagens de Eventos
+        </button>
       </div>
 
-      {/* Gallery Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-        {filtered.map((evt, idx) => (
-          <motion.article
-            key={evt.id}
-            initial={{ opacity: 0, y: 16 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, amount: 0.15 }}
-            transition={{ duration: 0.4, delay: idx * 0.05 }}
-            className="flex flex-col border border-[#c9a14a]/24 bg-[#12100d] hover:border-[#c9a14a]/52 transition-colors overflow-hidden"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                audioEngine.playSfx('open');
-                setActiveEvent(evt);
-              }}
-              className="group flex-1 flex flex-col text-left cursor-pointer"
-            >
-              <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#1a1510]">
-                <img
-                  src={resolveEventImage(evt, mediaMap)}
-                  alt={evt.title}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#12100d] via-transparent to-transparent" />
-              </div>
+      {activeTab === 'galeria' ? (
+        <>
+          {/* Category Filter Buttons */}
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#14110d] border border-[#c9a14a]/20 w-fit mb-10">
+            {CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => {
+                  audioEngine.playSfx('click');
+                  setFilter(cat);
+                }}
+                className={`px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  filter === cat
+                    ? 'bg-[#c9a14a] text-[#090807]'
+                    : 'text-[#bfb5a5] hover:text-[#f2ece1]'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
 
-              <div className="p-6 flex-1 flex flex-col justify-between">
-                <div>
-                  <p className="text-xs text-[#c9a14a] mb-2">
-                    {evt.category} · {evt.eventDate} · {evt.participantsCount} presentes
-                  </p>
-                  <h2 className="font-display text-xl font-semibold text-[#f2ece1] mb-2 group-hover:text-[#e6c678] transition-colors">
-                    {evt.title}
-                  </h2>
-                  <p className="text-sm text-[#bfb5a5] leading-relaxed line-clamp-3">
-                    {evt.summary}
-                  </p>
-                </div>
-                <p className="text-xs text-[#8e8474] mt-5 pt-4 border-t border-[#c9a14a]/14">
-                  {evt.location} · {getEventSceneLabel(evt)}
-                </p>
-              </div>
-            </button>
+          {/* Gallery Grid */}
+          {filtered.length === 0 ? (
+            <OrnateFrame className="py-14 px-6 text-center space-y-4">
+              {filter === 'Jogador Destaque' && (
+                <Crown className="w-8 h-8 text-[#e6c678]/65 mx-auto" />
+              )}
+              <p className="font-display text-lg text-[#f2ece1]">
+                {filter === 'Todos'
+                  ? 'Nenhum evento publicado na galeria ainda'
+                  : `Nenhum registro em "${filter}" na Galeria de Eventos`}
+              </p>
+              <p className="text-sm text-[#a69c8c] max-w-md mx-auto">
+                {filter === 'Jogador Destaque'
+                  ? 'Publicações do Álbum de Imagens são independentes e não aparecem aqui. Publique um registro na categoria Jogador Destaque dentro da Galeria de Eventos.'
+                  : 'Publicações do Álbum de Imagens são independentes e não aparecem nesta galeria.'}
+              </p>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    audioEngine.playSfx('open');
+                    setCategory(filter === 'Todos' ? 'Node War' : filter);
+                    setShowCreate(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  {filter === 'Jogador Destaque'
+                    ? 'Publicar Jogador Destaque'
+                    : 'Registrar evento'}
+                </button>
+              )}
+            </OrnateFrame>
+          ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+            {filtered.map((evt, idx) => {
+              const isHighlight = evt.category === 'Jogador Destaque';
+              return (
+              <motion.article
+                key={evt.id}
+                initial={{ opacity: 0, y: 16 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.15 }}
+                transition={{ duration: 0.4, delay: idx * 0.05 }}
+                className={`flex flex-col border bg-[#12100d] transition-colors overflow-hidden ${
+                  isHighlight
+                    ? 'border-[#e6c678]/60 shadow-[0_0_24px_rgba(230,198,120,0.1)] hover:border-[#f0d28a]'
+                    : 'border-[#c9a14a]/24 hover:border-[#c9a14a]/52'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    audioEngine.playSfx('open');
+                    setActiveEvent(evt);
+                  }}
+                  className="group flex-1 flex flex-col text-left cursor-pointer"
+                >
+                  <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#1a1510]">
+                    <img
+                      src={resolveEventImage(evt, mediaMap)}
+                      alt={evt.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#12100d] via-transparent to-transparent" />
+                  </div>
 
-            {isAdmin && !evt.isLocalBaseline && (
-              <div className="px-6 py-3 border-t border-[#c9a14a]/14 bg-[#0f0d0a] flex flex-wrap items-center justify-end gap-2">
-                {confirmDeleteId === evt.id ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={deletingId === evt.id}
-                      onClick={() => void handleDeleteEvent(evt)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#9e2424] text-[#f8e7e7] hover:bg-[#b82d2d] cursor-pointer disabled:opacity-50"
-                    >
-                      {deletingId === evt.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
+                  <div className="p-6 flex-1 flex flex-col justify-between">
+                    <div>
+                      <p className={`text-xs mb-2 inline-flex items-center gap-1.5 ${isHighlight ? 'text-[#f0d28a] font-medium' : 'text-[#c9a14a]'}`}>
+                        {isHighlight && <Crown className="w-3.5 h-3.5 shrink-0" />}
+                        <span>
+                          {evt.category} · {evt.eventDate} · {evt.participantsCount} presentes
+                        </span>
+                      </p>
+                      <h2 className="font-display text-xl font-semibold text-[#f2ece1] mb-2 group-hover:text-[#e6c678] transition-colors">
+                        {evt.title}
+                      </h2>
+                      <p className="text-sm text-[#bfb5a5] leading-relaxed line-clamp-3">
+                        {evt.summary}
+                      </p>
+                    </div>
+                    <p className="text-xs text-[#8e8474] mt-5 pt-4 border-t border-[#c9a14a]/14">
+                      {evt.location} · {getEventSceneLabel(evt)}
+                    </p>
+                  </div>
+                </button>
+
+                {isAdmin && !evt.isLocalBaseline && (
+                  <div className="px-6 py-3 border-t border-[#c9a14a]/14 bg-[#0f0d0a] flex flex-wrap items-center justify-end gap-2">
+                    {confirmDeleteId === evt.id ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={deletingId === evt.id}
+                          onClick={() => void handleDeleteEvent(evt)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#9e2424] text-[#f8e7e7] hover:bg-[#b82d2d] cursor-pointer disabled:opacity-50"
+                        >
+                          {deletingId === evt.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                          {deletingId === evt.id ? 'Excluindo...' : 'Confirmar exclusão'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === evt.id}
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-3 py-1.5 text-xs text-[#cfc6b6] border border-[#c9a14a]/25 hover:text-[#f2ece1] cursor-pointer disabled:opacity-50"
+                        >
+                          Cancelar
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Excluir publicação ${evt.title}`}
+                        onClick={() => setConfirmDeleteId(evt.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-[#e07a7a] border border-[#9e2424]/50 hover:bg-[#9e2424]/20 cursor-pointer"
+                      >
                         <Trash2 className="w-3.5 h-3.5" />
-                      )}
-                      {deletingId === evt.id ? 'Excluindo...' : 'Confirmar exclusão'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={deletingId === evt.id}
-                      onClick={() => setConfirmDeleteId(null)}
-                      className="px-3 py-1.5 text-xs text-[#cfc6b6] border border-[#c9a14a]/25 hover:text-[#f2ece1] cursor-pointer disabled:opacity-50"
-                    >
-                      Cancelar
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    aria-label={`Excluir publicação ${evt.title}`}
-                    onClick={() => setConfirmDeleteId(evt.id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-[#e07a7a] border border-[#9e2424]/50 hover:bg-[#9e2424]/20 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Excluir publicação
-                  </button>
+                        Excluir publicação
+                      </button>
+                    )}
+                  </div>
                 )}
-              </div>
-            )}
-          </motion.article>
-        ))}
-      </div>
-
-      {/* Guild Event Photo Album */}
-      <div className="mt-16 pt-12 border-t border-[#c9a14a]/18">
-        <EventAlbumSection />
-      </div>
+              </motion.article>
+              );
+            })}
+          </div>
+          )}
+        </>
+      ) : (
+        <EventAlbumSection hideHeader />
+      )}
 
       {/* Lightbox Detail Modal */}
       <AnimatePresence>
@@ -530,7 +634,7 @@ export function EventsPage() {
                         onChange={(e) => setCategory(e.target.value as EventCategory)}
                         className="w-full px-3 py-2.5 bg-[#0c0a08] border border-[#c9a14a]/28 text-sm text-[#f2ece1]"
                       >
-                        {(['Node War', 'Chefe Mundial', 'Expedição Marítima', 'Encontro', 'Sorteio', 'Jogador Destaque do Mês'] as EventCategory[]).map((c) => (
+                        {(['Node War', 'Chefe Mundial', 'Expedição Marítima', 'Encontro', 'Sorteio', 'Jogador Destaque'] as EventCategory[]).map((c) => (
                           <option key={c} value={c}>
                             {c}
                           </option>
@@ -605,7 +709,7 @@ export function EventsPage() {
                           setUploadingImg(true);
                           try {
                             const rec = await uploadSiteMedia({
-                              slotId: `evt_${Date.now()}`,
+                              slotId: `evt_img_${Date.now()}`,
                               file,
                               uid: user.uid,
                               profile: UPLOAD_PROFILES.event,

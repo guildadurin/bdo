@@ -198,7 +198,7 @@ service cloud.firestore {
       ]) &&
       data.authorUid is string && data.authorUid == request.auth.uid && data.authorUid.size() <= 128 &&
       data.title is string && data.title.size() >= 3 && data.title.size() <= 80 &&
-      data.category is string && data.category in ['Node War', 'Chefe Mundial', 'Expedição Marítima', 'Encontro', 'Sorteio', 'Jogador Destaque do Mês'] &&
+      data.category is string && data.category in ['Node War', 'Chefe Mundial', 'Expedição Marítima', 'Encontro', 'Sorteio', 'Jogador Destaque'] &&
       data.eventDate is string && data.eventDate.size() >= 4 && data.eventDate.size() <= 40 &&
       data.location is string && data.location.size() >= 2 && data.location.size() <= 60 &&
       data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 500 &&
@@ -446,7 +446,6 @@ service cloud.firestore {
       return data.keys().hasAll([
         'title',
         'caption',
-        'category',
         'imageRef',
         'order',
         'isPublic',
@@ -456,6 +455,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'title',
         'caption',
+        'photoDate',
         'category',
         'imageRef',
         'mediaId',
@@ -466,7 +466,8 @@ service cloud.firestore {
       ]) &&
       data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
       data.caption is string && data.caption.size() <= 240 &&
-      data.category is string && data.category in ['Node War', 'Chefe Mundial', 'Expedição Marítima', 'Encontro', 'Sorteio', 'Jogador Destaque do Mês'] &&
+      (!('photoDate' in data) || (data.photoDate is string && data.photoDate.size() <= 40)) &&
+      (!('category' in data) || (data.category is string && data.category.size() <= 40)) &&
       data.imageRef is string && data.imageRef.size() >= 1 && data.imageRef.size() <= 500 &&
       (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() <= 128)) &&
       data.order is int && data.order >= 0 && data.order <= 500 &&
@@ -911,6 +912,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title',
           'caption',
+          'photoDate',
           'category',
           'imageRef',
           'mediaId',

@@ -8,8 +8,8 @@ import { db } from '../lib/firebase';
 import {
   BASELINE_EVENTS,
   GUILD_ASSETS,
+  normalizeEventCategory,
   resolveEventImage,
-  type EventCategory,
   type EventImageKey,
   type GuildEventRecord,
   type GuildPage,
@@ -44,24 +44,31 @@ export function HomePage({ onNavigate }: HomePageProps) {
         );
         const snap = await getDocs(q);
         if (!active || snap.empty) return;
-        const rows: GuildEventRecord[] = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            authorUid: String(data.authorUid ?? ''),
-            title: String(data.title ?? ''),
-            category: (data.category as EventCategory) ?? 'Node War',
-            eventDate: String(data.eventDate ?? ''),
-            location: String(data.location ?? ''),
-            summary: String(data.summary ?? ''),
-            participantsCount: Number(data.participantsCount ?? 1),
-            imageKey: (data.imageKey as EventImageKey) ?? 'node_war',
-            imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
-            isPublic: Boolean(data.isPublic),
-            createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : null,
-            isLocalBaseline: false,
-          };
-        });
+        const rows: GuildEventRecord[] = snap.docs
+          .filter((d) => {
+            const data = d.data();
+            const imgRef = String(data.imageUrl ?? '');
+            return !d.id.startsWith('alb_') && !imgRef.includes('alb_img_');
+          })
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              authorUid: String(data.authorUid ?? ''),
+              title: String(data.title ?? ''),
+              category: normalizeEventCategory(data.category),
+              eventDate: String(data.eventDate ?? ''),
+              location: String(data.location ?? ''),
+              summary: String(data.summary ?? ''),
+              participantsCount: Number(data.participantsCount ?? 1),
+              imageKey: (data.imageKey as EventImageKey) ?? 'node_war',
+              sceneLabel: data.sceneLabel ? String(data.sceneLabel) : undefined,
+              imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
+              isPublic: Boolean(data.isPublic),
+              createdAt: data.createdAt?.toDate ? data.createdAt.toDate() : null,
+              isLocalBaseline: false,
+            };
+          });
         rows.sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
         setLiveEvents(rows);
       } catch {

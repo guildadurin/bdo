@@ -4,7 +4,17 @@ export type MemberRank = 'Mestre' | 'Assistente' | 'Oficial' | 'Membro' | 'Recru
 export type PlayFocus = 'PvP' | 'PvE' | 'Lifeskill' | 'Híbrido';
 export type ApplicationStatus = 'pendente' | 'entrevista' | 'aprovado' | 'recusado';
 export type ChatChannel = 'geral' | 'nodewar' | 'comercio';
-export type EventCategory = 'Node War' | 'Chefe Mundial' | 'Expedição Marítima' | 'Encontro' | 'Sorteio' | 'Jogador Destaque do Mês';
+export type EventCategory = 'Node War' | 'Chefe Mundial' | 'Expedição Marítima' | 'Encontro' | 'Sorteio' | 'Jogador Destaque';
+
+export function normalizeEventCategory(raw: unknown): EventCategory {
+  const val = String(raw ?? '').trim();
+  if (val === 'Jogador Destaque do Mês' || val === 'Jogador Destaque') return 'Jogador Destaque';
+  if (val === 'Chefe Mundial') return 'Chefe Mundial';
+  if (val === 'Expedição Marítima') return 'Expedição Marítima';
+  if (val === 'Encontro') return 'Encontro';
+  if (val === 'Sorteio') return 'Sorteio';
+  return 'Node War';
+}
 export type EventImageKey = 'node_war' | 'garmoth' | 'vell' | 'banquet' | 'fortress';
 export type ForumCategory = 'Avisos' | 'Builds e Dúvidas' | 'Organizar Grupos' | 'Comunidade';
 
@@ -224,7 +234,8 @@ export interface EventAlbumPhotoRecord {
   id: string;
   title: string;
   caption: string;
-  category: EventCategory;
+  photoDate?: string;
+  category?: EventCategory;
   imageRef: string;
   mediaId?: string;
   order: number;

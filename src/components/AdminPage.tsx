@@ -43,6 +43,7 @@ import {
   formatShortDate,
   getEventSceneLabel,
   isLeadershipRank,
+  normalizeEventCategory,
   normalizeRank,
   resolveEventImage,
   type AccentTheme,
@@ -120,6 +121,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   } = useSiteContent();
 
   const [tab, setTab] = useState<AdminTab>('geral');
+  const [eventsSubTab, setEventsSubTab] = useState<'galeria' | 'album'>('galeria');
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingEventImg, setUploadingEventImg] = useState(false);
@@ -519,16 +521,22 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     setLoadingEvents(true);
     try {
       const snap = await getDocs(
-        query(collection(db, 'events'), where('isPublic', '==', true), limit(50))
+        query(collection(db, 'events'), where('isPublic', '==', true), limit(60))
       );
       setEventsList(
-        snap.docs.map((d) => {
+        snap.docs
+          .filter((d) => {
+            const data = d.data();
+            const imgRef = String(data.imageUrl ?? '');
+            return !d.id.startsWith('alb_') && !imgRef.includes('alb_img_');
+          })
+          .map((d) => {
           const data = d.data();
           return {
             id: d.id,
             authorUid: String(data.authorUid ?? ''),
             title: String(data.title ?? ''),
-            category: (data.category as EventCategory) ?? 'Node War',
+            category: normalizeEventCategory(data.category),
             eventDate: String(data.eventDate ?? ''),
             location: String(data.location ?? ''),
             summary: String(data.summary ?? ''),
@@ -2482,7 +2490,33 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
       {/* TAB 7: EVENTOS */}
       {tab === 'eventos' && (
         <div className="space-y-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="flex flex-wrap items-center gap-2 pb-4 border-b border-[#c9a14a]/20">
+            <button
+              type="button"
+              onClick={() => setEventsSubTab('galeria')}
+              className={`px-4 py-2 text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                eventsSubTab === 'galeria'
+                  ? 'bg-[#c9a14a] text-[#090807] border-[#c9a14a] font-semibold'
+                  : 'bg-[#12100d] text-[#cfc6b6] border-[#c9a14a]/22 hover:border-[#c9a14a]/50'
+              }`}
+            >
+              Galeria de Eventos (Arquivo Visual)
+            </button>
+            <button
+              type="button"
+              onClick={() => setEventsSubTab('album')}
+              className={`px-4 py-2 text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                eventsSubTab === 'album'
+                  ? 'bg-[#c9a14a] text-[#090807] border-[#c9a14a] font-semibold'
+                  : 'bg-[#12100d] text-[#cfc6b6] border-[#c9a14a]/22 hover:border-[#c9a14a]/50'
+              }`}
+            >
+              Álbum de Imagens de Eventos (Álbum da Irmandade)
+            </button>
+          </div>
+
+          {eventsSubTab === 'galeria' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <OrnateFrame className="lg:col-span-5 p-6">
             <h2 className="font-display text-lg font-semibold text-[#f2ece1] mb-4">
               {eventEditId ? 'Editar evento' : 'Publicar evento'}
@@ -2503,7 +2537,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   onChange={(e) => setECategory(e.target.value as EventCategory)}
                   className="px-3 py-2 bg-[#0c0a08] border border-[#c9a14a]/28 text-xs text-[#f2ece1]"
                 >
-                  {(['Node War', 'Chefe Mundial', 'Expedição Marítima', 'Encontro', 'Sorteio', 'Jogador Destaque do Mês'] as EventCategory[]).map((c) => (
+                  {(['Node War', 'Chefe Mundial', 'Expedição Marítima', 'Encontro', 'Sorteio', 'Jogador Destaque'] as EventCategory[]).map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
                 </select>
@@ -2702,11 +2736,14 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               </div>
             )}
           </OrnateFrame>
-        </div>
+          </div>
+          )}
 
-        <OrnateFrame className="p-6">
-          <EventAlbumSection compact />
-        </OrnateFrame>
+          {eventsSubTab === 'album' && (
+          <OrnateFrame className="p-6">
+            <EventAlbumSection compact />
+          </OrnateFrame>
+          )}
         </div>
       )}
 

@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDocs,
   limit,
@@ -12,26 +13,25 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  Calendar,
   ChevronLeft,
   ChevronRight,
   Edit3,
+  Image as ImageIcon,
   ImagePlus,
   Loader2,
+  Plus,
   RefreshCw,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteContent } from '../contexts/SiteContentContext';
 import { audioEngine } from '../lib/audio';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import {
-  GUILD_ASSETS,
-  type EventAlbumPhotoRecord,
-  type EventCategory,
-} from '../lib/guildData';
+import { type EventAlbumPhotoRecord } from '../lib/guildData';
 import {
   UPLOAD_PROFILES,
   deleteSiteMedia,
@@ -40,38 +40,60 @@ import {
 } from '../lib/mediaUpload';
 import { OrnateFrame } from './OrnateFrame';
 
-type AlbumCategoryFilter = 'Todos' | EventCategory;
+function getTodayFormatted(): string {
+  return new Intl.DateTimeFormat('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(new Date());
+}
 
-const CATEGORIES: AlbumCategoryFilter[] = [
-  'Todos',
-  'Node War',
-  'Chefe Mundial',
-  'Expedição Marítima',
-  'Encontro',
-  'Sorteio',
-  'Jogador Destaque do Mês',
-];
+function AlbumPhotoImage({
+  src,
+  alt,
+  className,
+}: {
+  src: string;
+  alt: string;
+  className: string;
+}) {
+  const [failed, setFailed] = useState(false);
 
-const EVENT_CATEGORIES: EventCategory[] = [
-  'Node War',
-  'Chefe Mundial',
-  'Expedição Marítima',
-  'Encontro',
-  'Sorteio',
-  'Jogador Destaque do Mês',
-];
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src || failed) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-[#16120e] text-[#8e8474]">
+        <ImageIcon className="w-7 h-7 text-[#c9a14a]/45" />
+        <span className="text-[11px]">Imagem indisponível</span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
 
 interface EventAlbumSectionProps {
   compact?: boolean;
+  hideHeader?: boolean;
 }
 
-export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
+export function EventAlbumSection({ compact = false, hideHeader = false }: EventAlbumSectionProps) {
   const { user, isAdmin } = useAuth();
   const { resolveUrl, registerUploadedMedia, removeUploadedMedia } = useSiteContent();
 
   const [photos, setPhotos] = useState<EventAlbumPhotoRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<AlbumCategoryFilter>('Todos');
   const [uploading, setUploading] = useState(false);
   const [replacingId, setReplacingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -80,14 +102,28 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  // Create Post Modal
+  const [showCreate, setShowCreate] = useState(false);
+  const [createTitle, setCreateTitle] = useState('');
+  const [createText, setCreateText] = useState('');
+  const [createDate, setCreateDate] = useState(getTodayFormatted);
+  const [createImageRef, setCreateImageRef] = useState('');
+  const [createMediaId, setCreateMediaId] = useState('');
+  const [uploadingCreateImg, setUploadingCreateImg] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [savingCreate, setSavingCreate] = useState(false);
+
+  // Edit Post Modal
   const [editing, setEditing] = useState<EventAlbumPhotoRecord | null>(null);
   const [editTitle, setEditTitle] = useState('');
-  const [editCaption, setEditCaption] = useState('');
-  const [editCategory, setEditCategory] = useState<EventCategory>('Node War');
+  const [editText, setEditText] = useState('');
+  const [editDate, setEditDate] = useState('');
   const [editOrder, setEditOrder] = useState('0');
   const [savingEdit, setSavingEdit] = useState(false);
 
   const multiFileRef = useRef<HTMLInputElement | null>(null);
+  const createFileRef = useRef<HTMLInputElement | null>(null);
   const replaceFileRef = useRef<HTMLInputElement | null>(null);
   const pendingReplaceRef = useRef<EventAlbumPhotoRecord | null>(null);
 
@@ -105,16 +141,21 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
     setLoading(true);
     try {
       const snap = await getDocs(
-        query(collection(db, 'eventAlbum'), where('isPublic', '==', true), limit(40))
+        query(collection(db, 'eventAlbum'), where('isPublic', '==', true), limit(60))
       );
       const list: EventAlbumPhotoRecord[] = snap.docs
+        .filter((d) => {
+          const data = d.data();
+          const imgRef = String(data.imageRef ?? '');
+          return !d.id.startsWith('evt_') && !imgRef.includes('evt_img_');
+        })
         .map((d) => {
           const data = d.data();
           return {
             id: d.id,
             title: String(data.title ?? ''),
             caption: String(data.caption ?? ''),
-            category: (data.category as EventCategory) ?? 'Encontro',
+            photoDate: data.photoDate ? String(data.photoDate) : '',
             imageRef: String(data.imageRef ?? ''),
             mediaId: data.mediaId ? String(data.mediaId) : undefined,
             order: Number(data.order ?? 0),
@@ -139,34 +180,114 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
     void loadAlbum();
   }, [loadAlbum]);
 
-  const filtered = useMemo(
-    () =>
-      filter === 'Todos'
-        ? photos
-        : photos.filter((p) => p.category === filter),
-    [photos, filter]
-  );
-
   useEffect(() => {
     if (lightboxIndex === null) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setLightboxIndex(null);
       if (e.key === 'ArrowRight') {
         setLightboxIndex((prev) =>
-          prev === null ? null : (prev + 1) % Math.max(1, filtered.length)
+          prev === null ? null : (prev + 1) % Math.max(1, photos.length)
         );
       }
       if (e.key === 'ArrowLeft') {
         setLightboxIndex((prev) =>
           prev === null
             ? null
-            : (prev - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length)
+            : (prev - 1 + Math.max(1, photos.length)) % Math.max(1, photos.length)
         );
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [lightboxIndex, filtered.length]);
+  }, [lightboxIndex, photos.length]);
+
+  const openCreateModal = () => {
+    audioEngine.playSfx('open');
+    setCreateTitle('');
+    setCreateText('');
+    setCreateDate(getTodayFormatted());
+    setCreateImageRef('');
+    setCreateMediaId('');
+    setCreateError(null);
+    setShowCreate(true);
+  };
+
+  const handleUploadCreateImage = async (file: File | undefined) => {
+    if (!user || !isAdmin || !file) return;
+    setCreateError(null);
+    setUploadingCreateImg(true);
+    try {
+      const targetMediaId = createMediaId || `alb_img_${Date.now()}`;
+      const rec = await uploadSiteMedia({
+        slotId: targetMediaId,
+        file,
+        uid: user.uid,
+        profile: UPLOAD_PROFILES.event,
+      });
+      registerUploadedMedia(rec);
+      setCreateMediaId(targetMediaId);
+      setCreateImageRef(makeMediaRef(targetMediaId));
+      if (!createTitle.trim()) {
+        const inferred = file.name
+          .replace(/\.[^/.]+$/, '')
+          .replace(/[_-]+/g, ' ')
+          .trim()
+          .slice(0, 80);
+        if (inferred.length >= 2) setCreateTitle(inferred);
+      }
+      audioEngine.playSfx('confirm');
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : 'Falha ao enviar a imagem.');
+    } finally {
+      setUploadingCreateImg(false);
+    }
+  };
+
+  const handleCreatePost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !isAdmin) return;
+    const cleanTitle = createTitle.trim().slice(0, 80);
+    const cleanText = createText.trim().slice(0, 240);
+    const cleanDate = createDate.trim().slice(0, 40);
+
+    if (!createImageRef) {
+      setCreateError('Envie uma imagem para a publicação.');
+      return;
+    }
+    if (cleanTitle.length < 2) {
+      setCreateError('O título precisa ter ao menos 2 caracteres.');
+      return;
+    }
+
+    setSavingCreate(true);
+    setCreateError(null);
+    try {
+      const photoId = `alb_${Date.now()}`;
+      await setDoc(doc(db, 'eventAlbum', photoId), {
+        title: cleanTitle,
+        caption: cleanText,
+        photoDate: cleanDate,
+        imageRef: createImageRef,
+        ...(createMediaId ? { mediaId: createMediaId } : {}),
+        order: 0,
+        isPublic: true,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+      setShowCreate(false);
+      setCreateTitle('');
+      setCreateText('');
+      setCreateImageRef('');
+      setCreateMediaId('');
+      await loadAlbum();
+      flashOk('Publicação adicionada ao álbum.');
+    } catch (error) {
+      setCreateError('Não foi possível salvar a publicação.');
+      handleFirestoreError(error, OperationType.CREATE, 'eventAlbum');
+    } finally {
+      setSavingCreate(false);
+    }
+  };
 
   const handleUploadFiles = async (files: FileList | File[]) => {
     if (!user || !isAdmin) return;
@@ -179,7 +300,7 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
     setUploading(true);
     setNotice(null);
     let added = 0;
-    const baseCategory: EventCategory = filter === 'Todos' ? 'Node War' : filter;
+    const today = getTodayFormatted();
 
     try {
       for (let i = 0; i < list.length; i++) {
@@ -205,7 +326,7 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
         await setDoc(doc(db, 'eventAlbum', photoId), {
           title: cleanTitle.length >= 2 ? cleanTitle : 'Foto da Guilda',
           caption: '',
-          category: baseCategory,
+          photoDate: today,
           imageRef: makeMediaRef(mediaId),
           mediaId,
           order: photos.length + i,
@@ -260,8 +381,8 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
     audioEngine.playSfx('open');
     setEditing(photo);
     setEditTitle(photo.title);
-    setEditCaption(photo.caption);
-    setEditCategory(photo.category);
+    setEditText(photo.caption);
+    setEditDate(photo.photoDate ?? '');
     setEditOrder(String(photo.order));
   };
 
@@ -277,15 +398,16 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
     try {
       await updateDoc(doc(db, 'eventAlbum', editing.id), {
         title: cleanTitle,
-        caption: editCaption.trim().slice(0, 240),
-        category: editCategory,
+        caption: editText.trim().slice(0, 240),
+        photoDate: editDate.trim().slice(0, 40),
+        category: deleteField(),
         order: Math.max(0, Math.min(500, Number.parseInt(editOrder, 10) || 0)),
         updatedBy: user.uid,
         updatedAt: serverTimestamp(),
       });
       setEditing(null);
       await loadAlbum();
-      flashOk('Detalhes da foto atualizados.');
+      flashOk('Publicação atualizada.');
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `eventAlbum/${editing.id}`);
     } finally {
@@ -320,7 +442,7 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
   };
 
   const activePhoto =
-    lightboxIndex !== null && filtered[lightboxIndex] ? filtered[lightboxIndex] : null;
+    lightboxIndex !== null && photos[lightboxIndex] ? photos[lightboxIndex] : null;
 
   return (
     <div
@@ -353,6 +475,17 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
         }}
       />
       <input
+        ref={createFileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) void handleUploadCreateImage(file);
+        }}
+      />
+      <input
         ref={replaceFileRef}
         type="file"
         accept="image/*"
@@ -367,38 +500,81 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
         }}
       />
 
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div>
-          <p className="text-xs tracking-[0.2em] text-[#c9a14a] mb-1.5">
-            Álbum da Irmandade
-          </p>
-          <h2 className={`font-display font-semibold text-[#f2ece1] ${compact ? 'text-xl' : 'text-2xl md:text-4xl'}`}>
-            Álbum de Imagens de Eventos
-          </h2>
-          <p className="text-sm text-[#bfb5a5] mt-1">
-            {isAdmin
-              ? 'Envie novas fotos (clique ou arraste para cá), troque imagens existentes e organize por categoria.'
-              : 'Capturas e registros visuais das campanhas, chefes e encontros da Guilda Durin.'}
-          </p>
-        </div>
+      {/* Header / Action Row */}
+      {!hideHeader ? (
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div>
+            <p className="text-xs tracking-[0.2em] text-[#c9a14a] mb-1.5">
+              Álbum da Irmandade
+            </p>
+            <h2 className={`font-display font-semibold text-[#f2ece1] ${compact ? 'text-xl' : 'text-2xl md:text-4xl'}`}>
+              Álbum de Imagens de Eventos
+            </h2>
+            <p className="text-sm text-[#bfb5a5] mt-1">
+              {isAdmin
+                ? 'Publique imagem, título, texto e data. Você também pode arrastar várias fotos de uma vez.'
+                : 'Capturas e registros visuais independentes das campanhas e encontros da Guilda Durin.'}
+            </p>
+          </div>
 
-        {isAdmin && (
-          <button
-            type="button"
-            disabled={uploading}
-            onClick={() => multiFileRef.current?.click()}
-            className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer shrink-0 self-start md:self-auto disabled:opacity-50"
-          >
-            {uploading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <ImagePlus className="w-4 h-4" />
-            )}
-            {uploading ? 'Enviando fotos...' : 'Enviar fotos ao álbum'}
-          </button>
-        )}
-      </div>
+          {isAdmin && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0 self-start md:self-auto">
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Nova publicação
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => multiFileRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 border border-[#c9a14a]/40 text-[#e6c678] text-xs font-medium hover:border-[#e6c678] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {uploading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ImagePlus className="w-4 h-4" />
+                )}
+                {uploading ? 'Enviando...' : 'Envio rápido'}
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        isAdmin && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-[#bfb5a5]">
+              Publique um post completo (imagem, título, texto e data) ou arraste várias imagens para envio rápido.
+            </p>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Nova publicação
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => multiFileRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 border border-[#c9a14a]/40 text-[#e6c678] text-xs font-medium hover:border-[#e6c678] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {uploading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ImagePlus className="w-4 h-4" />
+                )}
+                {uploading ? 'Enviando...' : 'Envio rápido'}
+              </button>
+            </div>
+          </div>
+        )
+      )}
 
       {notice && (
         <div
@@ -412,28 +588,6 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
         </div>
       )}
 
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-1 p-1 bg-[#14110d] border border-[#c9a14a]/20 w-fit">
-        {CATEGORIES.map((cat) => (
-          <button
-            key={cat}
-            type="button"
-            onClick={() => {
-              audioEngine.playSfx('click');
-              setFilter(cat);
-              setLightboxIndex(null);
-            }}
-            className={`px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              filter === cat
-                ? 'bg-[#c9a14a] text-[#090807]'
-                : 'text-[#bfb5a5] hover:text-[#f2ece1]'
-            }`}
-          >
-            {cat}
-          </button>
-        ))}
-      </div>
-
       {/* Drag Overlay hint for Admin */}
       {isAdmin && dragging && (
         <div className="border-2 border-dashed border-[#e6c678] bg-[#19150f]/90 py-8 text-center text-sm text-[#e6c678]">
@@ -446,34 +600,42 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
         <div className="py-12 text-center text-sm text-[#a69c8c] border border-[#c9a14a]/16 bg-[#12100d]">
           Carregando álbum de imagens...
         </div>
-      ) : filtered.length === 0 ? (
+      ) : photos.length === 0 ? (
         <OrnateFrame className="py-14 px-6 text-center space-y-4">
           <p className="font-display text-lg text-[#f2ece1]">
-            {photos.length === 0
-              ? 'O álbum de eventos ainda está vazio'
-              : 'Nenhuma foto nesta categoria'}
+            O álbum de eventos ainda está vazio
           </p>
           <p className="text-sm text-[#a69c8c] max-w-md mx-auto">
             {isAdmin
-              ? 'Clique no botão abaixo ou arraste várias imagens para montar o álbum de eventos da guilda.'
-              : 'Em breve os oficiais publicarão capturas das próximas guerras e expedições.'}
+              ? 'Crie uma publicação com imagem, título, texto e data, ou arraste imagens para esta área.'
+              : 'Em breve os oficiais publicarão fotos das próximas campanhas e encontros.'}
           </p>
           {isAdmin && (
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => multiFileRef.current?.click()}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] cursor-pointer"
-            >
-              <Upload className="w-4 h-4" />
-              Selecionar imagens
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Nova publicação
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => multiFileRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 border border-[#c9a14a]/40 text-[#e6c678] text-xs font-medium hover:border-[#e6c678] cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                Envio rápido
+              </button>
+            </div>
           )}
         </OrnateFrame>
       ) : (
-        <div className={`grid gap-5 ${compact ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'}`}>
-          {filtered.map((photo, idx) => {
-            const imgSrc = resolveUrl(photo.imageRef, GUILD_ASSETS.eventNodeWar);
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          {photos.map((photo, idx) => {
+            const imgSrc = resolveUrl(photo.imageRef, '');
             const isReplacing = replacingId === photo.id;
             return (
               <motion.article
@@ -492,10 +654,9 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
                   }}
                   className="relative aspect-[16/9] w-full overflow-hidden bg-[#1a1510] cursor-pointer"
                 >
-                  <img
+                  <AlbumPhotoImage
                     src={imgSrc}
                     alt={photo.title}
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.05]"
                   />
                   {isReplacing && (
@@ -507,12 +668,17 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
 
                 <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                   <div>
-                    <p className="text-[11px] text-[#c9a14a] mb-1">{photo.category}</p>
+                    {photo.photoDate && (
+                      <p className="text-[11px] text-[#c9a14a] mb-1.5 inline-flex items-center gap-1.5 tabular-nums">
+                        <Calendar className="w-3 h-3 shrink-0" />
+                        {photo.photoDate}
+                      </p>
+                    )}
                     <h3 className="font-display text-base font-semibold text-[#f2ece1] truncate">
                       {photo.title}
                     </h3>
                     {photo.caption && (
-                      <p className="text-xs text-[#bfb5a5] mt-1 line-clamp-2 leading-relaxed">
+                      <p className="text-xs text-[#bfb5a5] mt-1.5 line-clamp-3 leading-relaxed">
                         {photo.caption}
                       </p>
                     )}
@@ -605,10 +771,9 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
             >
               <OrnateFrame className="bg-[#12100d] overflow-hidden">
                 <div className="relative aspect-[16/9] bg-black">
-                  <img
-                    src={resolveUrl(activePhoto.imageRef, GUILD_ASSETS.eventNodeWar)}
+                  <AlbumPhotoImage
+                    src={resolveUrl(activePhoto.imageRef, '')}
                     alt={activePhoto.title}
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-contain"
                   />
                   <button
@@ -619,14 +784,14 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
                   >
                     <X className="w-5 h-5" />
                   </button>
-                  {filtered.length > 1 && (
+                  {photos.length > 1 && (
                     <>
                       <button
                         type="button"
                         aria-label="Foto anterior"
                         onClick={() =>
                           setLightboxIndex(
-                            (lightboxIndex - 1 + filtered.length) % filtered.length
+                            (lightboxIndex - 1 + photos.length) % photos.length
                           )
                         }
                         className="absolute left-3 top-1/2 -translate-y-1/2 p-2 bg-[#090807]/85 border border-[#c9a14a]/40 text-[#f2ece1] hover:text-[#e6c678] cursor-pointer"
@@ -636,7 +801,7 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
                       <button
                         type="button"
                         aria-label="Próxima foto"
-                        onClick={() => setLightboxIndex((lightboxIndex + 1) % filtered.length)}
+                        onClick={() => setLightboxIndex((lightboxIndex + 1) % photos.length)}
                         className="absolute right-3 top-1/2 -translate-y-1/2 p-2 bg-[#090807]/85 border border-[#c9a14a]/40 text-[#f2ece1] hover:text-[#e6c678] cursor-pointer"
                       >
                         <ChevronRight className="w-5 h-5" />
@@ -646,14 +811,18 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
                 </div>
                 <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
-                    <p className="text-xs text-[#c9a14a] mb-1">
-                      {activePhoto.category} · {lightboxIndex + 1} / {filtered.length}
+                    <p className="text-xs text-[#c9a14a] mb-1 tabular-nums">
+                      {[activePhoto.photoDate || null, `${lightboxIndex + 1} / ${photos.length}`]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </p>
                     <h3 className="font-display text-xl font-semibold text-[#f2ece1]">
                       {activePhoto.title}
                     </h3>
                     {activePhoto.caption && (
-                      <p className="text-sm text-[#cfc6b6] mt-1">{activePhoto.caption}</p>
+                      <p className="text-sm text-[#cfc6b6] mt-1.5 leading-relaxed">
+                        {activePhoto.caption}
+                      </p>
                     )}
                   </div>
                   {isAdmin && (
@@ -714,7 +883,146 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
         )}
       </AnimatePresence>
 
-      {/* Edit Photo Metadata Modal */}
+      {/* Create Post Modal (Imagem, Título, Texto e Data) */}
+      <AnimatePresence>
+        {showCreate && isAdmin && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => !savingCreate && setShowCreate(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg max-h-[92vh] overflow-y-auto"
+            >
+              <OrnateFrame className="p-6 bg-[#14110d]">
+                <div className="flex items-center justify-between mb-5">
+                  <h3 className="font-display text-xl font-semibold text-[#f2ece1]">
+                    Nova publicação no álbum
+                  </h3>
+                  <button
+                    type="button"
+                    aria-label="Fechar"
+                    onClick={() => !savingCreate && setShowCreate(false)}
+                    className="p-1.5 text-[#a69c8c] hover:text-[#f2ece1] cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <form onSubmit={(e) => void handleCreatePost(e)} className="space-y-4">
+                  {/* Image upload */}
+                  <div className="space-y-2">
+                    <label className="block text-xs text-[#c9a14a]">Imagem *</label>
+                    {createImageRef ? (
+                      <div className="relative aspect-[16/9] w-full overflow-hidden border border-[#c9a14a]/30 bg-[#0c0a08]">
+                        <AlbumPhotoImage
+                          src={resolveUrl(createImageRef, '')}
+                          alt="Prévia da imagem"
+                          className="w-full h-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          disabled={uploadingCreateImg}
+                          onClick={() => createFileRef.current?.click()}
+                          className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#090807]/85 border border-[#c9a14a]/50 text-xs text-[#e6c678] hover:border-[#e6c678] cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${uploadingCreateImg ? 'animate-spin' : ''}`} />
+                          Trocar imagem
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={uploadingCreateImg}
+                        onClick={() => createFileRef.current?.click()}
+                        className="w-full py-10 border border-dashed border-[#c9a14a]/40 bg-[#0c0a08] hover:border-[#e6c678] transition-colors flex flex-col items-center justify-center gap-2 text-xs text-[#cfc6b6] cursor-pointer disabled:opacity-50"
+                      >
+                        {uploadingCreateImg ? (
+                          <Loader2 className="w-6 h-6 text-[#e6c678] animate-spin" />
+                        ) : (
+                          <Upload className="w-6 h-6 text-[#c9a14a]" />
+                        )}
+                        <span>{uploadingCreateImg ? 'Enviando imagem...' : 'Clique para enviar uma imagem'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Title */}
+                  <div>
+                    <label className="block text-xs text-[#c9a14a] mb-1">Título *</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      placeholder="Ex.: Encontro da Irmandade em Heidel"
+                      value={createTitle}
+                      onChange={(e) => setCreateTitle(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-[#0c0a08] border border-[#c9a14a]/28 text-sm text-[#f2ece1]"
+                    />
+                  </div>
+
+                  {/* Date */}
+                  <div>
+                    <label className="block text-xs text-[#c9a14a] mb-1">Data</label>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      placeholder="Ex.: 23/12/2026"
+                      value={createDate}
+                      onChange={(e) => setCreateDate(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-[#0c0a08] border border-[#c9a14a]/28 text-sm text-[#f2ece1] tabular-nums"
+                    />
+                  </div>
+
+                  {/* Text */}
+                  <div>
+                    <label className="block text-xs text-[#c9a14a] mb-1">
+                      Texto ({createText.length}/240)
+                    </label>
+                    <textarea
+                      rows={3}
+                      maxLength={240}
+                      placeholder="Escreva um texto sobre este registro..."
+                      value={createText}
+                      onChange={(e) => setCreateText(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-[#0c0a08] border border-[#c9a14a]/28 text-sm text-[#f2ece1] resize-none"
+                    />
+                  </div>
+
+                  {createError && <p className="text-xs text-[#e07a7a]">{createError}</p>}
+
+                  <div className="flex justify-end gap-2 pt-2 border-t border-[#c9a14a]/16">
+                    <button
+                      type="button"
+                      disabled={savingCreate}
+                      onClick={() => setShowCreate(false)}
+                      className="px-4 py-2 text-xs text-[#cfc6b6] border border-[#c9a14a]/25 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingCreate || uploadingCreateImg}
+                      className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold bg-[#c9a14a] text-[#090807] hover:bg-[#e6c678] cursor-pointer disabled:opacity-50"
+                    >
+                      {savingCreate && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      {savingCreate ? 'Publicando...' : 'Publicar'}
+                    </button>
+                  </div>
+                </form>
+              </OrnateFrame>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Edit Photo Modal (Imagem, Título, Texto, Data e Ordem) */}
       <AnimatePresence>
         {editing && isAdmin && (
           <motion.div
@@ -729,12 +1037,12 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md"
+              className="w-full max-w-md max-h-[92vh] overflow-y-auto"
             >
               <OrnateFrame className="p-6 bg-[#14110d]">
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="font-display text-xl font-semibold text-[#f2ece1]">
-                    Editar foto do álbum
+                    Editar publicação
                   </h3>
                   <button
                     type="button"
@@ -746,6 +1054,25 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
                   </button>
                 </div>
                 <form onSubmit={(e) => void handleSaveEdit(e)} className="space-y-3.5">
+                  <div className="relative aspect-[16/9] w-full overflow-hidden border border-[#c9a14a]/25 bg-[#0c0a08]">
+                    <AlbumPhotoImage
+                      src={resolveUrl(editing.imageRef, '')}
+                      alt={editing.title}
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      disabled={replacingId === editing.id}
+                      onClick={() => {
+                        pendingReplaceRef.current = editing;
+                        replaceFileRef.current?.click();
+                      }}
+                      className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#090807]/85 border border-[#c9a14a]/45 text-[11px] text-[#e6c678] hover:border-[#e6c678] cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${replacingId === editing.id ? 'animate-spin' : ''}`} />
+                      Trocar imagem
+                    </button>
+                  </div>
                   <div>
                     <label className="block text-xs text-[#c9a14a] mb-1">Título</label>
                     <input
@@ -759,18 +1086,15 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs text-[#c9a14a] mb-1">Categoria</label>
-                      <select
-                        value={editCategory}
-                        onChange={(e) => setEditCategory(e.target.value as EventCategory)}
-                        className="w-full px-3 py-2 bg-[#0c0a08] border border-[#c9a14a]/28 text-xs text-[#f2ece1]"
-                      >
-                        {EVENT_CATEGORIES.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
+                      <label className="block text-xs text-[#c9a14a] mb-1">Data</label>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        placeholder="Ex.: 23/12/2026"
+                        value={editDate}
+                        onChange={(e) => setEditDate(e.target.value)}
+                        className="w-full px-3 py-2 bg-[#0c0a08] border border-[#c9a14a]/28 text-xs text-[#f2ece1] tabular-nums"
+                      />
                     </div>
                     <div>
                       <label className="block text-xs text-[#c9a14a] mb-1">Ordem</label>
@@ -780,17 +1104,19 @@ export function EventAlbumSection({ compact = false }: EventAlbumSectionProps) {
                         max={500}
                         value={editOrder}
                         onChange={(e) => setEditOrder(e.target.value)}
-                        className="w-full px-3 py-2 bg-[#0c0a08] border border-[#c9a14a]/28 text-xs font-mono text-[#f2ece1]"
+                        className="w-full px-3 py-2 bg-[#0c0a08] border border-[#c9a14a]/28 text-xs font-mono text-[#f2ece1] tabular-nums"
                       />
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs text-[#c9a14a] mb-1">Legenda (opcional)</label>
+                    <label className="block text-xs text-[#c9a14a] mb-1">
+                      Texto ({editText.length}/240)
+                    </label>
                     <textarea
                       rows={3}
                       maxLength={240}
-                      value={editCaption}
-                      onChange={(e) => setEditCaption(e.target.value)}
+                      value={editText}
+                      onChange={(e) => setEditText(e.target.value)}
                       className="w-full px-3 py-2 bg-[#0c0a08] border border-[#c9a14a]/28 text-xs text-[#f2ece1] resize-none"
                     />
                   </div>
