@@ -31,7 +31,7 @@
         },
         "authorRank": {
           "type": "string",
-          "enum": ["Mestre", "Assistente", "Oficial", "Membro", "Recruta"]
+          "enum": ["Mestre", "Assistente", "Conselheiro", "Oficial", "Membro", "Recruta"]
         },
         "createdAt": {
           "type": "string",
@@ -73,7 +73,7 @@
         "familyName": { "type": "string", "minLength": 2, "maxLength": 40 },
         "characterName": { "type": "string", "minLength": 2, "maxLength": 40 },
         "bdoClass": { "type": "string", "minLength": 2, "maxLength": 40 },
-        "rank": { "type": "string", "enum": ["Mestre", "Assistente", "Oficial", "Membro", "Recruta"] },
+        "rank": { "type": "string", "enum": ["Mestre", "Assistente", "Conselheiro", "Oficial", "Membro", "Recruta"] },
         "ap": { "type": "integer" },
         "aap": { "type": "integer" },
         "dp": { "type": "integer" },
@@ -271,7 +271,7 @@
         "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "authorFamily": { "type": "string", "minLength": 1, "maxLength": 40 },
-        "authorRank": { "type": "string", "enum": ["Mestre", "Assistente", "Oficial", "Membro", "Recruta"] },
+        "authorRank": { "type": "string", "enum": ["Mestre", "Assistente", "Conselheiro", "Oficial", "Membro", "Recruta"] },
         "bdoClass": { "type": "string", "maxLength": 40 },
         "groupSize": { "type": "integer" },
         "schedule": { "type": "string", "maxLength": 80 },
@@ -294,7 +294,7 @@
         "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "authorFamily": { "type": "string", "minLength": 1, "maxLength": 40 },
-        "authorRank": { "type": "string", "enum": ["Mestre", "Assistente", "Oficial", "Membro", "Recruta"] },
+        "authorRank": { "type": "string", "enum": ["Mestre", "Assistente", "Conselheiro", "Oficial", "Membro", "Recruta"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["topicId", "text", "authorUid", "authorName", "authorFamily", "authorRank", "createdAt"]

@@ -64,7 +64,7 @@ service cloud.firestore {
       data.authorUid is string && data.authorUid == request.auth.uid && data.authorUid.size() <= 128 &&
       data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
       data.authorFamily is string && data.authorFamily.size() >= 1 && data.authorFamily.size() <= 40 &&
-      data.authorRank is string && data.authorRank in ['Mestre', 'Assistente', 'Oficial', 'Membro', 'Recruta'] &&
+      data.authorRank is string && data.authorRank in ['Mestre', 'Assistente', 'Conselheiro', 'Oficial', 'Membro', 'Recruta'] &&
       data.createdAt is timestamp;
     }
 
@@ -157,7 +157,7 @@ service cloud.firestore {
       data.familyName is string && data.familyName.size() >= 2 && data.familyName.size() <= 40 &&
       data.characterName is string && data.characterName.size() >= 2 && data.characterName.size() <= 40 &&
       data.bdoClass is string && data.bdoClass.size() >= 2 && data.bdoClass.size() <= 40 &&
-      data.rank is string && data.rank in ['Mestre', 'Assistente', 'Oficial', 'Membro', 'Recruta'] &&
+      data.rank is string && data.rank in ['Mestre', 'Assistente', 'Conselheiro', 'Oficial', 'Membro', 'Recruta'] &&
       data.ap is int && data.ap >= 0 && data.ap <= 500 &&
       data.aap is int && data.aap >= 0 && data.aap <= 500 &&
       data.dp is int && data.dp >= 0 && data.dp <= 600 &&
@@ -535,7 +535,7 @@ service cloud.firestore {
       data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
       data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
       data.authorFamily is string && data.authorFamily.size() >= 1 && data.authorFamily.size() <= 40 &&
-      data.authorRank is string && data.authorRank in ['Mestre', 'Assistente', 'Oficial', 'Membro', 'Recruta'] &&
+      data.authorRank is string && data.authorRank in ['Mestre', 'Assistente', 'Conselheiro', 'Oficial', 'Membro', 'Recruta'] &&
       (!('bdoClass' in data) || (data.bdoClass is string && data.bdoClass.size() <= 40)) &&
       (!('groupSize' in data) || (data.groupSize is int && data.groupSize >= 2 && data.groupSize <= 100)) &&
       (!('schedule' in data) || (data.schedule is string && data.schedule.size() <= 80)) &&
@@ -571,7 +571,7 @@ service cloud.firestore {
       data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
       data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
       data.authorFamily is string && data.authorFamily.size() >= 1 && data.authorFamily.size() <= 40 &&
-      data.authorRank is string && data.authorRank in ['Mestre', 'Assistente', 'Oficial', 'Membro', 'Recruta'] &&
+      data.authorRank is string && data.authorRank in ['Mestre', 'Assistente', 'Conselheiro', 'Oficial', 'Membro', 'Recruta'] &&
       data.createdAt is timestamp;
     }
 

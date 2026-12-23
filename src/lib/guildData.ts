@@ -1,6 +1,6 @@
 export type GuildPage = 'inicio' | 'membros' | 'eventos' | 'forum' | 'regras' | 'taverna' | 'streamers' | 'recrutamento' | 'admin';
 
-export type MemberRank = 'Mestre' | 'Assistente' | 'Oficial' | 'Membro' | 'Recruta';
+export type MemberRank = 'Mestre' | 'Assistente' | 'Conselheiro' | 'Oficial' | 'Membro' | 'Recruta';
 export type PlayFocus = 'PvP' | 'PvE' | 'Lifeskill' | 'Híbrido';
 export type ApplicationStatus = 'pendente' | 'entrevista' | 'aprovado' | 'recusado';
 export type ChatChannel = 'geral' | 'nodewar' | 'comercio';
@@ -187,10 +187,15 @@ export interface GuildMemberRecord {
   isLocalBaseline?: boolean;
 }
 
-export const LEADERSHIP_RANKS: MemberRank[] = ['Mestre', 'Assistente', 'Oficial'];
+export const LEADERSHIP_RANKS: MemberRank[] = ['Mestre', 'Assistente', 'Conselheiro', 'Oficial'];
 
 export function isLeadershipRank(rank: MemberRank): boolean {
-  return rank === 'Mestre' || rank === 'Assistente' || rank === 'Oficial';
+  return (
+    rank === 'Mestre' ||
+    rank === 'Assistente' ||
+    rank === 'Conselheiro' ||
+    rank === 'Oficial'
+  );
 }
 
 export interface RecruitmentAppRecord {
@@ -568,6 +573,7 @@ export function formatShortDate(date?: Date | null): string {
 export const MEMBER_RANKS: MemberRank[] = [
   'Mestre',
   'Assistente',
+  'Conselheiro',
   'Oficial',
   'Membro',
   'Recruta',
@@ -577,6 +583,7 @@ export function normalizeRank(raw: unknown): MemberRank {
   const val = String(raw ?? '').trim();
   if (val === 'Líder' || val === 'Mestre') return 'Mestre';
   if (val === 'Assistente') return 'Assistente';
+  if (val === 'Conselheiro') return 'Conselheiro';
   if (val === 'Oficial') return 'Oficial';
   if (val === 'Recruta') return 'Recruta';
   return 'Membro';
@@ -585,9 +592,10 @@ export function normalizeRank(raw: unknown): MemberRank {
 export const RANK_ORDER: Record<MemberRank, number> = {
   Mestre: 0,
   Assistente: 1,
-  Oficial: 2,
-  Membro: 3,
-  Recruta: 4,
+  Conselheiro: 2,
+  Oficial: 3,
+  Membro: 4,
+  Recruta: 5,
 };
 
 export const STATUS_LABELS: Record<ApplicationStatus, string> = {

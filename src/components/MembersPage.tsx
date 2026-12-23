@@ -85,6 +85,7 @@ const RANK_OPTIONS: MemberRank[] = MEMBER_RANKS;
 function LeadershipRankRing(rank: MemberRank): string {
   if (rank === 'Mestre') return 'border-[#f0d28a] shadow-[0_0_24px_rgba(240,210,138,0.28)]';
   if (rank === 'Assistente') return 'border-[#e6c678]/85 shadow-[0_0_18px_rgba(230,198,120,0.2)]';
+  if (rank === 'Conselheiro') return 'border-[#d9b45f]/80 shadow-[0_0_14px_rgba(217,180,95,0.16)]';
   return 'border-[#c9a14a]/70';
 }
 
@@ -382,7 +383,7 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
       ? form.rank
       : editingMember
         ? editingMember.rank
-        : form.rank === 'Mestre' || form.rank === 'Assistente' || form.rank === 'Oficial'
+        : isLeadershipRank(form.rank)
           ? 'Membro'
           : form.rank;
     const gs = GS_FORMULA(ap, aap, dp);
@@ -739,7 +740,7 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
         </OrnateFrame>
       ) : (
         <div className="space-y-8">
-          {/* Leadership Highlight Block (Mestre, Assistente, Oficial) */}
+          {/* Leadership Highlight Block (Mestre, Assistente, Conselheiro, Oficial) */}
           {leadershipMembers.length > 0 && (
             <OrnateFrame className="overflow-hidden border-[#c9a14a]/45 bg-gradient-to-b from-[#1a150e]/95 to-[#12100d]/95">
               <div className="px-6 py-4 border-b border-[#c9a14a]/28 bg-[#17120c] flex flex-wrap items-center justify-between gap-3">
@@ -749,7 +750,7 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
                     Liderança da Guilda
                   </h2>
                   <span className="text-xs text-[#a69c8c]">
-                    · Mestre, Assistente e Oficiais ({leadershipMembers.length})
+                    · Mestre, Assistente, Conselheiro e Oficiais ({leadershipMembers.length})
                   </span>
                 </div>
               </div>
