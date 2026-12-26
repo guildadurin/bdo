@@ -205,6 +205,7 @@ export const GUILD_ASSETS = {
   eventGarmoth: '/src/assets/images/event_garmoth_raid_1797863209565.jpg',
   eventVell: '/src/assets/images/event_vell_ocean_1797863212636.jpg',
   eventBanquet: '/src/assets/images/event_guild_banquet_1797863211701.jpg',
+  guildBenefits: '/src/assets/images/guild_benefits_treasury_1798314981733.jpg',
 } as const;
 
 export const EVENT_IMAGE_MAP: Record<EventImageKey, string> = {

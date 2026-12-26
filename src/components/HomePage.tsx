@@ -22,12 +22,36 @@ interface HomePageProps {
 
 const PILLAR_ICONS = [Swords, Users, MessageSquare];
 
+const GUILD_BENEFITS = [
+  {
+    number: '1.',
+    title: 'Salário',
+    description: 'Resgate diário de pratas.',
+  },
+  {
+    number: '2.',
+    title: 'Bônus',
+    description: 'Moedas de prata extras.',
+  },
+  {
+    number: '3.',
+    title: 'Provisão',
+    description: 'Coleta realizando missões de guilda.',
+  },
+  {
+    number: '4.',
+    title: 'Eventos da Guilda',
+    description: 'Recompensas exclusivas.',
+  },
+] as const;
+
 export function HomePage({ onNavigate }: HomePageProps) {
   const { home, general, mediaMap, resolveUrl } = useSiteContent();
   const [heroSrc, setHeroSrc] = useState<string>(() =>
     resolveUrl(general.heroImageUrl, GUILD_ASSETS.heroFortress)
   );
   const [liveEvents, setLiveEvents] = useState<GuildEventRecord[]>([]);
+  const [benefitsImgFailed, setBenefitsImgFailed] = useState(false);
 
   useEffect(() => {
     setHeroSrc(resolveUrl(general.heroImageUrl, GUILD_ASSETS.heroFortress));
@@ -339,6 +363,83 @@ export function HomePage({ onNavigate }: HomePageProps) {
               </p>
             </div>
           </button>
+        </div>
+      </section>
+
+      <div className="max-w-[1200px] mx-auto px-5 md:px-8">
+        <SectionDivider />
+      </div>
+
+      {/* Benefícios da Guilda */}
+      <section className="max-w-[1200px] mx-auto px-5 md:px-8 py-20 md:py-24">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
+          <motion.div
+            initial={{ opacity: 0, y: 18 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.2 }}
+            transition={{ duration: 0.45 }}
+            className="lg:col-span-5 flex"
+          >
+            <div className="relative w-full min-h-[300px] overflow-hidden border border-[#c9a14a]/28 bg-gradient-to-br from-[#1b150d] via-[#120e09] to-[#211111] flex items-center justify-center">
+              {!benefitsImgFailed ? (
+                <>
+                  <img
+                    src={GUILD_ASSETS.guildBenefits}
+                    alt="Ilustração do tesouro da Guilda Durin com baú de pratas, pergaminhos selados e elixires"
+                    referrerPolicy="no-referrer"
+                    onError={() => setBenefitsImgFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#090807]/55 via-transparent to-[#090807]/15" />
+                </>
+              ) : (
+                <div className="p-8 text-center">
+                  <Shield className="w-10 h-10 text-[#c9a14a]/70 mx-auto mb-3" />
+                  <p className="font-display text-lg text-[#e6c678]">Benefícios da Guilda</p>
+                </div>
+              )}
+            </div>
+          </motion.div>
+
+          <motion.div
+            initial={{ opacity: 0, y: 18 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.2 }}
+            transition={{ duration: 0.45, delay: 0.08 }}
+            className="lg:col-span-7 flex flex-col justify-center"
+          >
+            <p className="text-xs tracking-[0.2em] text-[#c9a14a] mb-3">
+              Programas de Incentivo Exclusivos
+            </p>
+            <h2 className="font-display text-2xl md:text-4xl font-semibold text-[#f2ece1] mb-5 text-balance">
+              Benefícios da Guilda
+            </h2>
+            <p className="text-sm md:text-base text-[#bfb5a5] leading-relaxed mb-3.5">
+              O apoio e suporte que a comunidade de uma guilda provê é essencial, sem contar os vários benefícios que são concedidos, como Buffs, Salário, Provisão, Bônus em Pratas e muito mais!
+            </p>
+            <p className="text-sm md:text-base text-[#d6cec0] leading-relaxed mb-8">
+              Além disso, a Durin possui benefícios extras concedido aos membros através de vários Programas de Incentivo Exclusivos!
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {GUILD_BENEFITS.map((item) => (
+                <div
+                  key={item.title}
+                  className="p-5 border border-[#c9a14a]/20 bg-[#110f0c]"
+                >
+                  <p className="font-display text-base font-semibold text-[#f2ece1] mb-1.5">
+                    <span className="font-mono text-sm text-[#e6c678] tabular-nums mr-2">
+                      {item.number}
+                    </span>
+                    {item.title}:
+                  </p>
+                  <p className="text-sm text-[#bfb5a5] leading-relaxed">
+                    {item.description}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </motion.div>
         </div>
       </section>
 
