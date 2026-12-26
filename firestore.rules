@@ -1154,8 +1154,8 @@ service cloud.firestore {
     }
 
     match /streamingRooms/{roomId} {
-      allow get: if isValidId(roomId) && roomId in ['sala-1', 'sala-2', 'sala-3'] && existing().isPublic == true;
-      allow list: if resource.data.isPublic == true;
+      allow get: if isValidId(roomId) && roomId in ['sala-1', 'sala-2', 'sala-3'] && existing().isPublic == true && (isAdmin() || isApprovedUser());
+      allow list: if resource.data.isPublic == true && (isAdmin() || isApprovedUser());
       allow create: if isVerifiedUser() &&
         isValidId(roomId) &&
         roomId in ['sala-1', 'sala-2', 'sala-3'] &&

@@ -2,7 +2,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
   onSnapshot,
   query,
   serverTimestamp,
@@ -270,7 +269,7 @@ export function StreamingPage({
     setNotice({ type, text });
   }, []);
 
-  // Verify authoritative approval status (approvedUsers/{uid})
+  // Verify authoritative approval status (approvedUsers/{uid}) in real time
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
@@ -284,27 +283,33 @@ export function StreamingPage({
       return;
     }
 
-    let cancelled = false;
     setCheckingApproval(true);
-    getDoc(doc(db, 'approvedUsers', user.uid))
-      .then((snap) => {
-        if (cancelled) return;
+    const unsubscribe = onSnapshot(
+      doc(db, 'approvedUsers', user.uid),
+      (snap) => {
         setHasApprovedDoc(snap.exists() && Boolean(snap.data()?.approved));
-      })
-      .catch(() => {
-        if (!cancelled) setHasApprovedDoc(false);
-      })
-      .finally(() => {
-        if (!cancelled) setCheckingApproval(false);
-      });
+        setCheckingApproval(false);
+      },
+      () => {
+        setHasApprovedDoc(false);
+        setCheckingApproval(false);
+      }
+    );
 
-    return () => {
-      cancelled = true;
-    };
+    return unsubscribe;
   }, [authReady, user, isAdmin]);
 
-  // Subscribe to both streaming rooms in real time
+  // Subscribe to streaming rooms only when authorized (approved candidate or admin)
   useEffect(() => {
+    if (!canUseRooms) {
+      setRooms({
+        'sala-1': makeEmptyRoom(STREAMING_ROOMS[0]),
+        'sala-2': makeEmptyRoom(STREAMING_ROOMS[1]),
+        'sala-3': makeEmptyRoom(STREAMING_ROOMS[2]),
+      });
+      return;
+    }
+
     const q = query(
       collection(db, 'streamingRooms'),
       where('isPublic', '==', true)
@@ -351,7 +356,7 @@ export function StreamingPage({
       }
     );
     return unsubscribe;
-  }, []);
+  }, [canUseRooms]);
 
   // Stop audio level meter
   const stopAudioMeter = useCallback(() => {
@@ -834,6 +839,19 @@ export function StreamingPage({
     }
   }, [isWatching, watchingRoomId, watchingSessionId, rooms, leaveWatching, flashNotice]);
 
+  // If approval is revoked while active in a room, disconnect immediately
+  useEffect(() => {
+    if (checkingApproval || canUseRooms) return;
+    if (isBroadcasting) {
+      void stopBroadcast(broadcastRoomId ?? undefined, true);
+      flashNotice('err', 'Seu acesso às salas foi revogado pelo administrador.');
+    }
+    if (isWatching) {
+      void leaveWatching(true);
+      flashNotice('err', 'Seu acesso às salas foi revogado pelo administrador.');
+    }
+  }, [checkingApproval, canUseRooms, isBroadcasting, broadcastRoomId, isWatching, stopBroadcast, leaveWatching, flashNotice]);
+
   // Start broadcasting screen + audio
   const handleStartBroadcast = async () => {
     if (!user) {
@@ -1039,6 +1057,7 @@ export function StreamingPage({
 
   // Change quality live (broadcaster updates real track + SDP encoding; viewer stores preference)
   const handleQualityChange = async (nextQuality: StreamQuality) => {
+    if (!canUseRooms) return;
     audioEngine.playSfx('click');
     if (isBroadcasterOfSelected && broadcastRoomId && displayStreamRef.current) {
       setSelectedQuality(nextQuality);
@@ -1311,7 +1330,12 @@ export function StreamingPage({
                         </span>
                       </div>
 
-                      {room.isLive ? (
+                      {!canUseRooms ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[#9c9282] whitespace-nowrap shrink-0">
+                          <Lock className="w-3 h-3 text-[#c9a14a]" />
+                          Restrito
+                        </span>
+                      ) : room.isLive ? (
                         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#f09a9a] whitespace-nowrap shrink-0">
                           <span className="w-1.5 h-1.5 rounded-full bg-[#e05858] animate-pulse" />
                           Ao vivo
@@ -1328,7 +1352,11 @@ export function StreamingPage({
                     </p>
 
                     <div className="flex items-center gap-2 text-[11px] text-[#bfb5a5] tabular-nums">
-                      {room.isLive ? (
+                      {!canUseRooms ? (
+                        <span className="text-[#7e7566]">
+                          Somente aprovados
+                        </span>
+                      ) : room.isLive ? (
                         <>
                           <span className="truncate text-[#e6c678]">
                             {isMyBroadcast ? 'Você transmitindo' : room.broadcasterFamily || room.broadcasterName}
@@ -1873,15 +1901,20 @@ export function StreamingPage({
                 <div
                   role="group"
                   aria-label="Qualidade da imagem"
-                  className="inline-flex items-center gap-0.5 p-0.5 bg-[#0b0907] border border-[#c9a14a]/22"
+                  className={`inline-flex items-center gap-0.5 p-0.5 bg-[#0b0907] border border-[#c9a14a]/22 ${
+                    !canUseRooms ? 'opacity-45 pointer-events-none' : ''
+                  }`}
                 >
                   {STREAM_QUALITY_OPTIONS.map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
+                      disabled={!canUseRooms}
                       title={opt.detail}
                       onClick={() => void handleQualityChange(opt.id)}
-                      className={`px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      className={`px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        !canUseRooms ? 'cursor-not-allowed' : 'cursor-pointer'
+                      } ${
                         activeQuality === opt.id
                           ? 'bg-[#c9a14a] text-[#090807] font-semibold'
                           : 'text-[#bfb5a5] hover:text-[#f2ece1]'
