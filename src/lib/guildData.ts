@@ -1,4 +1,4 @@
-export type GuildPage = 'inicio' | 'membros' | 'eventos' | 'forum' | 'regras' | 'taverna' | 'streamers' | 'recrutamento' | 'admin';
+export type GuildPage = 'inicio' | 'membros' | 'eventos' | 'forum' | 'regras' | 'taverna' | 'streamers' | 'streaming' | 'recrutamento' | 'admin';
 
 export type MemberRank = 'Mestre' | 'Assistente' | 'Conselheiro' | 'Oficial' | 'Membro' | 'Recruta';
 export type PlayFocus = 'PvP' | 'PvE' | 'Lifeskill' | 'Híbrido';
@@ -93,6 +93,101 @@ export function sanitizeExternalUrl(raw: string | undefined | null): string {
     return clean;
   }
   return '';
+}
+
+export type StreamingRoomId = 'sala-1' | 'sala-2';
+export type StreamQuality = 'auto' | '720p' | '1080p';
+export type StreamViewerStatus = 'waiting' | 'offering' | 'answered' | 'connected';
+
+export interface StreamingRoomMeta {
+  id: StreamingRoomId;
+  label: string;
+  subtitle: string;
+  description: string;
+}
+
+export const STREAMING_ROOMS: StreamingRoomMeta[] = [
+  {
+    id: 'sala-1',
+    label: 'Sala 1',
+    subtitle: 'Guerra de Nós & Estratégia',
+    description: 'Transmissão de tela para chamadas táticas, revisão de VODs e liderança de cerco.',
+  },
+  {
+    id: 'sala-2',
+    label: 'Sala 2',
+    subtitle: 'PvE, Grind & Comunidade',
+    description: 'Compartilhe sessões de grind, builds, chefes mundiais e encontros da irmandade.',
+  },
+];
+
+export const STREAM_QUALITY_OPTIONS: {
+  id: StreamQuality;
+  label: string;
+  shortLabel: string;
+  detail: string;
+  width?: number;
+  height?: number;
+  frameRate?: number;
+  maxBitrate?: number;
+}[] = [
+  {
+    id: 'auto',
+    label: 'Automático',
+    shortLabel: 'Automático',
+    detail: 'Ajuste dinâmico conforme a conexão',
+  },
+  {
+    id: '720p',
+    label: '720p HD',
+    shortLabel: '720p',
+    detail: '1280 × 720 · 30 fps · Equilibrado',
+    width: 1280,
+    height: 720,
+    frameRate: 30,
+    maxBitrate: 2_500_000,
+  },
+  {
+    id: '1080p',
+    label: '1080p Alta Qualidade',
+    shortLabel: '1080p',
+    detail: '1920 × 1080 · 60 fps · Alta nitidez',
+    width: 1920,
+    height: 1080,
+    frameRate: 60,
+    maxBitrate: 6_000_000,
+  },
+];
+
+export interface StreamingRoomRecord {
+  roomId: StreamingRoomId;
+  label: string;
+  subtitle: string;
+  isLive: boolean;
+  broadcasterUid: string;
+  broadcasterName: string;
+  broadcasterFamily: string;
+  quality: StreamQuality;
+  hasAudio: boolean;
+  hasMic: boolean;
+  streamTitle: string;
+  sessionId: string;
+  viewerCount: number;
+  isPublic: boolean;
+  updatedAt?: Date | null;
+}
+
+export interface StreamingViewerRecord {
+  viewerUid: string;
+  viewerName: string;
+  viewerFamily: string;
+  sessionId: string;
+  preferredQuality: StreamQuality;
+  status: StreamViewerStatus;
+  offerSdp?: string;
+  answerSdp?: string;
+  joinedAt?: Date | null;
+  updatedAt?: Date | null;
 }
 
 export const ADMIN_EMAIL = 'reivarcanplay@gmail.com';

@@ -1,0 +1,1814 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  AlertCircle,
+  Loader2,
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Monitor,
+  MonitorOff,
+  MonitorUp,
+  PictureInPicture2,
+  Radio,
+  ShieldAlert,
+  SlidersHorizontal,
+  Users,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../contexts/AuthContext';
+import { audioEngine } from '../lib/audio';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  STREAM_QUALITY_OPTIONS,
+  STREAMING_ROOMS,
+  type StreamQuality,
+  type StreamingRoomId,
+  type StreamingRoomMeta,
+  type StreamingRoomRecord,
+  type StreamingViewerRecord,
+} from '../lib/guildData';
+import { OrnateFrame } from './OrnateFrame';
+
+const RTC_CONFIG: RTCConfiguration = {
+  iceServers: [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  ],
+};
+
+function makeEmptyRoom(meta: StreamingRoomMeta): StreamingRoomRecord {
+  return {
+    roomId: meta.id,
+    label: meta.label,
+    subtitle: meta.subtitle,
+    isLive: false,
+    broadcasterUid: '',
+    broadcasterName: '',
+    broadcasterFamily: '',
+    quality: 'auto',
+    hasAudio: false,
+    hasMic: false,
+    streamTitle: '',
+    sessionId: '',
+    viewerCount: 0,
+    isPublic: true,
+    updatedAt: null,
+  };
+}
+
+function makeSessionId(): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `str_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+}
+
+function getQualityMeta(quality: StreamQuality) {
+  return STREAM_QUALITY_OPTIONS.find((q) => q.id === quality) ?? STREAM_QUALITY_OPTIONS[0];
+}
+
+function getVideoConstraints(quality: StreamQuality): MediaTrackConstraints {
+  const meta = getQualityMeta(quality);
+  if (quality === '1080p') {
+    return {
+      width: { ideal: meta.width, max: meta.width },
+      height: { ideal: meta.height, max: meta.height },
+      frameRate: { ideal: meta.frameRate, max: meta.frameRate },
+    };
+  }
+  if (quality === '720p') {
+    return {
+      width: { ideal: meta.width, max: meta.width },
+      height: { ideal: meta.height, max: meta.height },
+      frameRate: { ideal: meta.frameRate, max: meta.frameRate },
+    };
+  }
+  return {
+    width: { ideal: 1280 },
+    height: { ideal: 720 },
+    frameRate: { ideal: 30 },
+  };
+}
+
+async function applySenderQuality(pc: RTCPeerConnection, quality: StreamQuality): Promise<void> {
+  const meta = getQualityMeta(quality);
+  const videoSender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+  if (!videoSender) return;
+
+  try {
+    const params = videoSender.getParameters();
+    if (!params.encodings || params.encodings.length === 0) {
+      params.encodings = [{}];
+    }
+    const enc = params.encodings[0];
+    if (quality === 'auto') {
+      delete enc.maxBitrate;
+      delete enc.maxFramerate;
+      enc.scaleResolutionDownBy = 1;
+      params.degradationPreference = 'balanced';
+    } else if (quality === '720p') {
+      enc.maxBitrate = meta.maxBitrate;
+      enc.maxFramerate = meta.frameRate;
+      enc.scaleResolutionDownBy = 1;
+      params.degradationPreference = 'balanced';
+    } else {
+      enc.maxBitrate = meta.maxBitrate;
+      enc.maxFramerate = meta.frameRate;
+      enc.scaleResolutionDownBy = 1;
+      params.degradationPreference = 'maintain-resolution';
+    }
+    await videoSender.setParameters(params);
+  } catch {
+    // Some browsers restrict setParameters fields on display capture tracks.
+  }
+}
+
+function waitForIceGatheringComplete(
+  pc: RTCPeerConnection,
+  timeoutMs = 2500
+): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      pc.removeEventListener('icegatheringstatechange', onState);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const onState = () => {
+      if (pc.iceGatheringState === 'complete') finish();
+    };
+    pc.addEventListener('icegatheringstatechange', onState);
+    const timer = window.setTimeout(finish, timeoutMs);
+  });
+}
+
+function formatDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function getSafeConnectionMessage(state: string): string {
+  if (state === 'connecting') return 'Conectando transmissão...';
+  if (state === 'connected') return 'Conectado';
+  if (state === 'disconnected') return 'Reconectando...';
+  if (state === 'failed') return 'Falha na conexão';
+  return 'Aguardando sinal';
+}
+
+export function StreamingPage() {
+  const { user, isAdmin, familyName, signInWithGoogle, signingIn } = useAuth();
+
+  const [selectedRoomId, setSelectedRoomId] = useState<StreamingRoomId>('sala-1');
+  const [rooms, setRooms] = useState<Record<StreamingRoomId, StreamingRoomRecord>>({
+    'sala-1': makeEmptyRoom(STREAMING_ROOMS[0]),
+    'sala-2': makeEmptyRoom(STREAMING_ROOMS[1]),
+  });
+
+  // Setup options before/during broadcast
+  const [selectedQuality, setSelectedQuality] = useState<StreamQuality>('auto');
+  const [streamTitleInput, setStreamTitleInput] = useState('');
+  const [shareSystemAudio, setShareSystemAudio] = useState(true);
+  const [includeMic, setIncludeMic] = useState(true);
+
+  // Active local broadcast state
+  const [isBroadcasting, setIsBroadcasting] = useState(false);
+  const [broadcastRoomId, setBroadcastRoomId] = useState<StreamingRoomId | null>(null);
+  const [broadcastSessionId, setBroadcastSessionId] = useState<string>('');
+  const [micMuted, setMicMuted] = useState(false);
+  const [hasCapturedScreenAudio, setHasCapturedScreenAudio] = useState(false);
+  const [hasCapturedMic, setHasCapturedMic] = useState(false);
+  const [startingBroadcast, setStartingBroadcast] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [broadcastElapsed, setBroadcastElapsed] = useState(0);
+
+  // Active viewer state
+  const [isWatching, setIsWatching] = useState(false);
+  const [watchingRoomId, setWatchingRoomId] = useState<StreamingRoomId | null>(null);
+  const [watchingSessionId, setWatchingSessionId] = useState<string>('');
+  const [viewerStatus, setViewerStatus] = useState<string>('idle');
+  const [joiningRoom, setJoiningRoom] = useState(false);
+  const [viewerMuted, setViewerMuted] = useState(false);
+  const [viewerVolume, setViewerVolume] = useState(85);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [viewerQualityPref, setViewerQualityPref] = useState<StreamQuality>('auto');
+
+  // Connected viewers list (populated for broadcaster/admin)
+  const [roomViewers, setRoomViewers] = useState<StreamingViewerRecord[]>([]);
+
+  // Stage UI state
+  const [actualResolution, setActualResolution] = useState<string>('');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [forceStopping, setForceStopping] = useState(false);
+
+  // Refs for WebRTC & media lifecycle
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const displayStreamRef = useRef<MediaStream | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const previewStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const broadcasterPcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const offeredViewerIdsRef = useRef<Set<string>>(new Set());
+  const answeredViewerIdsRef = useRef<Set<string>>(new Set());
+  const viewerPcRef = useRef<RTCPeerConnection | null>(null);
+  const viewerHandledOfferRef = useRef<string>('');
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const meterRafRef = useRef<number | null>(null);
+  const lastViewerCountRef = useRef<number>(0);
+  const selectedQualityRef = useRef<StreamQuality>(selectedQuality);
+  selectedQualityRef.current = selectedQuality;
+  const viewerMutedRef = useRef<boolean>(viewerMuted);
+  viewerMutedRef.current = viewerMuted;
+
+  const selectedRoomMeta = useMemo(
+    () => STREAMING_ROOMS.find((r) => r.id === selectedRoomId) ?? STREAMING_ROOMS[0],
+    [selectedRoomId]
+  );
+  const selectedRoom = rooms[selectedRoomId];
+  const isBroadcasterOfSelected =
+    isBroadcasting && broadcastRoomId === selectedRoomId;
+  const isViewerOfSelected =
+    isWatching && watchingRoomId === selectedRoomId;
+  const canShareScreen =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+  const canUsePiP =
+    typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
+
+  const flashNotice = useCallback((type: 'ok' | 'err', text: string) => {
+    setNotice({ type, text });
+  }, []);
+
+  // Subscribe to both streaming rooms in real time
+  useEffect(() => {
+    const q = query(
+      collection(db, 'streamingRooms'),
+      where('isPublic', '==', true)
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        setRooms((prev) => {
+          const next: Record<StreamingRoomId, StreamingRoomRecord> = {
+            'sala-1': prev['sala-1'] ?? makeEmptyRoom(STREAMING_ROOMS[0]),
+            'sala-2': prev['sala-2'] ?? makeEmptyRoom(STREAMING_ROOMS[1]),
+          };
+          for (const d of snap.docs) {
+            const data = d.data();
+            const rid = String(data.roomId ?? d.id) as StreamingRoomId;
+            if (rid !== 'sala-1' && rid !== 'sala-2') continue;
+            next[rid] = {
+              roomId: rid,
+              label: String(data.label ?? (rid === 'sala-1' ? 'Sala 1' : 'Sala 2')),
+              subtitle: String(
+                data.subtitle ??
+                  (rid === 'sala-1' ? 'Guerra de Nós & Estratégia' : 'PvE, Grind & Comunidade')
+              ),
+              isLive: Boolean(data.isLive),
+              broadcasterUid: String(data.broadcasterUid ?? ''),
+              broadcasterName: String(data.broadcasterName ?? ''),
+              broadcasterFamily: String(data.broadcasterFamily ?? ''),
+              quality: (data.quality === '720p' || data.quality === '1080p'
+                ? data.quality
+                : 'auto') as StreamQuality,
+              hasAudio: Boolean(data.hasAudio),
+              hasMic: Boolean(data.hasMic),
+              streamTitle: String(data.streamTitle ?? ''),
+              sessionId: String(data.sessionId ?? ''),
+              viewerCount: Math.max(0, Number(data.viewerCount ?? 0)),
+              isPublic: Boolean(data.isPublic),
+              updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate() : null,
+            };
+          }
+          return next;
+        });
+      },
+      (error) => {
+        console.error('Erro ao sincronizar salas de streaming:', error);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  // Stop audio level meter
+  const stopAudioMeter = useCallback(() => {
+    if (meterRafRef.current !== null) {
+      window.cancelAnimationFrame(meterRafRef.current);
+      meterRafRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    setAudioLevel(0);
+  }, []);
+
+  // Real Web Audio amplitude meter for broadcaster mic/screen audio
+  const startAudioMeter = useCallback(
+    (stream: MediaStream) => {
+      stopAudioMeter();
+      const tracks = stream.getAudioTracks();
+      if (tracks.length === 0) return;
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        const src = ctx.createMediaStreamSource(stream);
+        src.connect(analyser);
+        audioCtxRef.current = ctx;
+        const data = new Uint8Array(analyser.frequencyBinCount);
+
+        const tick = () => {
+          analyser.getByteFrequencyData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) sum += data[i];
+          const avg = sum / data.length;
+          setAudioLevel(Math.min(100, Math.round((avg / 110) * 100)));
+          meterRafRef.current = window.requestAnimationFrame(tick);
+        };
+        meterRafRef.current = window.requestAnimationFrame(tick);
+      } catch {
+        // Silently skip meter if audio context is unavailable.
+      }
+    },
+    [stopAudioMeter]
+  );
+
+  const attachVideoStream = useCallback((stream: MediaStream | null, muted: boolean) => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.srcObject = stream;
+    el.muted = muted;
+    if (stream) {
+      el.play().catch(() => {
+        if (!muted) {
+          el.muted = true;
+          setViewerMuted(true);
+          setAutoplayBlocked(true);
+          el.play().catch(() => {});
+        }
+      });
+    }
+  }, []);
+
+  // Fullscreen listener
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Track actual video resolution flowing into <video>
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const updateRes = () => {
+      if (el.videoWidth > 0 && el.videoHeight > 0) {
+        setActualResolution(`${el.videoWidth} × ${el.videoHeight}`);
+      } else {
+        setActualResolution('');
+      }
+    };
+    el.addEventListener('loadedmetadata', updateRes);
+    el.addEventListener('resize', updateRes);
+    const interval = window.setInterval(updateRes, 2000);
+    return () => {
+      el.removeEventListener('loadedmetadata', updateRes);
+      el.removeEventListener('resize', updateRes);
+      window.clearInterval(interval);
+    };
+  }, [isBroadcasterOfSelected, isViewerOfSelected]);
+
+  // Apply viewer volume changes to <video>
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || isBroadcasterOfSelected) return;
+    el.volume = Math.max(0, Math.min(1, viewerVolume / 100));
+    el.muted = viewerMuted;
+  }, [viewerVolume, viewerMuted, isBroadcasterOfSelected]);
+
+  // Broadcast elapsed timer
+  useEffect(() => {
+    if (!isBroadcasting) {
+      setBroadcastElapsed(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setBroadcastElapsed(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isBroadcasting]);
+
+  // Keep local preview attached when returning to the broadcasting room
+  useEffect(() => {
+    if (isBroadcasterOfSelected && previewStreamRef.current) {
+      attachVideoStream(previewStreamRef.current, true);
+    } else if (isViewerOfSelected && remoteStreamRef.current) {
+      attachVideoStream(remoteStreamRef.current, viewerMuted);
+    } else if (!isBroadcasterOfSelected && !isViewerOfSelected) {
+      attachVideoStream(null, true);
+      setActualResolution('');
+    }
+  }, [isBroadcasterOfSelected, isViewerOfSelected, attachVideoStream, viewerMuted]);
+
+  const cleanupBroadcastResources = useCallback(() => {
+    for (const pc of broadcasterPcsRef.current.values()) {
+      try {
+        pc.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    broadcasterPcsRef.current.clear();
+    offeredViewerIdsRef.current.clear();
+    answeredViewerIdsRef.current.clear();
+    lastViewerCountRef.current = 0;
+
+    if (displayStreamRef.current) {
+      for (const t of displayStreamRef.current.getTracks()) t.stop();
+      displayStreamRef.current = null;
+    }
+    if (micStreamRef.current) {
+      for (const t of micStreamRef.current.getTracks()) t.stop();
+      micStreamRef.current = null;
+    }
+    previewStreamRef.current = null;
+    stopAudioMeter();
+    setRoomViewers([]);
+    setHasCapturedScreenAudio(false);
+    setHasCapturedMic(false);
+    setMicMuted(false);
+    setActualResolution('');
+  }, [stopAudioMeter]);
+
+  const stopBroadcast = useCallback(
+    async (roomIdOverride?: StreamingRoomId, silent = false) => {
+      const targetRoomId = roomIdOverride ?? broadcastRoomId;
+      cleanupBroadcastResources();
+      setIsBroadcasting(false);
+      setBroadcastRoomId(null);
+      setBroadcastSessionId('');
+      if (videoRef.current) videoRef.current.srcObject = null;
+
+      if (targetRoomId && user) {
+        const meta = STREAMING_ROOMS.find((r) => r.id === targetRoomId) ?? STREAMING_ROOMS[0];
+        try {
+          await updateDoc(doc(db, 'streamingRooms', targetRoomId), {
+            isLive: false,
+            broadcasterUid: '',
+            broadcasterName: '',
+            broadcasterFamily: '',
+            quality: 'auto',
+            hasAudio: false,
+            hasMic: false,
+            streamTitle: '',
+            sessionId: '',
+            viewerCount: 0,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('Falha ao atualizar status offline da sala:', meta.label, err);
+        }
+      }
+      if (!silent) {
+        audioEngine.playSfx('click');
+        flashNotice('ok', 'Transmissão encerrada.');
+      }
+    },
+    [broadcastRoomId, cleanupBroadcastResources, flashNotice, user]
+  );
+
+  const leaveWatching = useCallback(
+    async (silent = false) => {
+      const rid = watchingRoomId;
+      if (viewerPcRef.current) {
+        try {
+          viewerPcRef.current.close();
+        } catch {
+          // Ignore close errors.
+        }
+        viewerPcRef.current = null;
+      }
+      viewerHandledOfferRef.current = '';
+      remoteStreamRef.current = null;
+      if (videoRef.current) videoRef.current.srcObject = null;
+      setIsWatching(false);
+      setWatchingRoomId(null);
+      setWatchingSessionId('');
+      setViewerStatus('idle');
+      setAutoplayBlocked(false);
+      setActualResolution('');
+
+      if (rid && user) {
+        try {
+          await deleteDoc(doc(db, 'streamingRooms', rid, 'viewers', user.uid));
+        } catch {
+          // Ignore missing doc on cleanup.
+        }
+      }
+      if (!silent) {
+        audioEngine.playSfx('click');
+      }
+    },
+    [user, watchingRoomId]
+  );
+
+  // Stop local broadcast / leave watching on component unmount
+  const stopBroadcastRef = useRef(stopBroadcast);
+  stopBroadcastRef.current = stopBroadcast;
+  const leaveWatchingRef = useRef(leaveWatching);
+  leaveWatchingRef.current = leaveWatching;
+  const isBroadcastingRef = useRef(isBroadcasting);
+  isBroadcastingRef.current = isBroadcasting;
+  const isWatchingRef = useRef(isWatching);
+  isWatchingRef.current = isWatching;
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      if (isBroadcastingRef.current) {
+        void stopBroadcastRef.current(undefined, true);
+      }
+      if (isWatchingRef.current) {
+        void leaveWatchingRef.current(true);
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      if (isBroadcastingRef.current) {
+        void stopBroadcastRef.current(undefined, true);
+      }
+      if (isWatchingRef.current) {
+        void leaveWatchingRef.current(true);
+      }
+    };
+  }, []);
+
+  // Broadcaster signaling loop: watch viewers joining current session
+  useEffect(() => {
+    if (!isBroadcasting || !broadcastRoomId || !broadcastSessionId || !user) return;
+
+    const viewersCol = collection(db, 'streamingRooms', broadcastRoomId, 'viewers');
+    const q = query(viewersCol, where('sessionId', '==', broadcastSessionId));
+
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const activeIds = new Set<string>();
+        const list: StreamingViewerRecord[] = [];
+
+        snap.docs.forEach((docSnap) => {
+          const data = docSnap.data();
+          const vUid = String(data.viewerUid ?? docSnap.id);
+          activeIds.add(vUid);
+          list.push({
+            viewerUid: vUid,
+            viewerName: String(data.viewerName ?? 'Espectador'),
+            viewerFamily: String(data.viewerFamily ?? 'Durin'),
+            sessionId: String(data.sessionId ?? ''),
+            preferredQuality: (data.preferredQuality === '720p' || data.preferredQuality === '1080p'
+              ? data.preferredQuality
+              : 'auto') as StreamQuality,
+            status: (data.status ?? 'waiting') as StreamingViewerRecord['status'],
+            offerSdp: data.offerSdp ? String(data.offerSdp) : undefined,
+            answerSdp: data.answerSdp ? String(data.answerSdp) : undefined,
+            joinedAt: data.joinedAt?.toDate ? data.joinedAt.toDate() : null,
+            updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate() : null,
+          });
+        });
+
+        setRoomViewers(list);
+
+        // Update viewer count on room doc only when changed
+        if (list.length !== lastViewerCountRef.current) {
+          lastViewerCountRef.current = list.length;
+          updateDoc(doc(db, 'streamingRooms', broadcastRoomId), {
+            viewerCount: list.length,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+
+        // Cleanup peers that left
+        for (const [peerUid, pc] of broadcasterPcsRef.current.entries()) {
+          if (!activeIds.has(peerUid)) {
+            try {
+              pc.close();
+            } catch {
+              // Ignore
+            }
+            broadcasterPcsRef.current.delete(peerUid);
+            offeredViewerIdsRef.current.delete(peerUid);
+            answeredViewerIdsRef.current.delete(peerUid);
+          }
+        }
+
+        // Handle waiting viewers (send offer) and answered viewers (apply answer)
+        for (const viewer of list) {
+          if (viewer.viewerUid === user.uid) continue;
+
+          if (viewer.status === 'waiting' && !offeredViewerIdsRef.current.has(viewer.viewerUid)) {
+            offeredViewerIdsRef.current.add(viewer.viewerUid);
+            void (async () => {
+              const displayStream = displayStreamRef.current;
+              if (!displayStream) return;
+              try {
+                const pc = new RTCPeerConnection(RTC_CONFIG);
+                broadcasterPcsRef.current.set(viewer.viewerUid, pc);
+
+                const outboundStream = new MediaStream();
+                for (const track of displayStream.getTracks()) {
+                  outboundStream.addTrack(track);
+                  pc.addTrack(track, outboundStream);
+                }
+                if (micStreamRef.current) {
+                  for (const mTrack of micStreamRef.current.getAudioTracks()) {
+                    outboundStream.addTrack(mTrack);
+                    pc.addTrack(mTrack, outboundStream);
+                  }
+                }
+
+                await applySenderQuality(pc, selectedQualityRef.current);
+
+                pc.onconnectionstatechange = () => {
+                  if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+                    broadcasterPcsRef.current.delete(viewer.viewerUid);
+                    offeredViewerIdsRef.current.delete(viewer.viewerUid);
+                    answeredViewerIdsRef.current.delete(viewer.viewerUid);
+                  }
+                };
+
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                await waitForIceGatheringComplete(pc, 2500);
+                const sdp = pc.localDescription?.sdp ?? '';
+                if (!sdp || sdp.length > 20000) {
+                  throw new Error('Falha ao preparar oferta WebRTC.');
+                }
+
+                await updateDoc(
+                  doc(db, 'streamingRooms', broadcastRoomId, 'viewers', viewer.viewerUid),
+                  {
+                    offerSdp: sdp,
+                    status: 'offering',
+                    updatedAt: serverTimestamp(),
+                  }
+                );
+              } catch (err) {
+                offeredViewerIdsRef.current.delete(viewer.viewerUid);
+                console.error('Erro ao enviar oferta WebRTC para espectador:', err);
+              }
+            })();
+          }
+
+          if (
+            viewer.status === 'answered' &&
+            viewer.answerSdp &&
+            !answeredViewerIdsRef.current.has(viewer.viewerUid)
+          ) {
+            const pc = broadcasterPcsRef.current.get(viewer.viewerUid);
+            if (pc && pc.signalingState === 'have-local-offer') {
+              answeredViewerIdsRef.current.add(viewer.viewerUid);
+              void pc
+                .setRemoteDescription({ type: 'answer', sdp: viewer.answerSdp })
+                .catch((err) => {
+                  answeredViewerIdsRef.current.delete(viewer.viewerUid);
+                  console.error('Erro ao aplicar resposta WebRTC:', err);
+                });
+            }
+          }
+        }
+      },
+      (err) => {
+        console.error('Erro no listener de espectadores:', err);
+      }
+    );
+
+    return unsubscribe;
+  }, [isBroadcasting, broadcastRoomId, broadcastSessionId, user]);
+
+  // Viewer signaling loop: wait for offer and send answer
+  useEffect(() => {
+    if (!isWatching || !watchingRoomId || !watchingSessionId || !user) return;
+
+    const viewerDocRef = doc(db, 'streamingRooms', watchingRoomId, 'viewers', user.uid);
+    const unsubscribe = onSnapshot(
+      viewerDocRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data();
+        const status = String(data.status ?? 'waiting');
+        const offerSdp = data.offerSdp ? String(data.offerSdp) : '';
+
+        if (status === 'offering' && offerSdp && viewerHandledOfferRef.current !== offerSdp) {
+          viewerHandledOfferRef.current = offerSdp;
+          setViewerStatus('connecting');
+          void (async () => {
+            try {
+              if (viewerPcRef.current) {
+                viewerPcRef.current.close();
+              }
+              const pc = new RTCPeerConnection(RTC_CONFIG);
+              viewerPcRef.current = pc;
+              const inbound = new MediaStream();
+              remoteStreamRef.current = inbound;
+
+              pc.ontrack = (event) => {
+                if (event.streams && event.streams[0]) {
+                  remoteStreamRef.current = event.streams[0];
+                  attachVideoStream(event.streams[0], viewerMutedRef.current);
+                } else {
+                  inbound.addTrack(event.track);
+                  attachVideoStream(inbound, viewerMutedRef.current);
+                }
+              };
+
+              pc.onconnectionstatechange = () => {
+                setViewerStatus(pc.connectionState);
+              };
+
+              await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              await waitForIceGatheringComplete(pc, 2500);
+              const sdp = pc.localDescription?.sdp ?? '';
+              if (!sdp || sdp.length > 20000) {
+                throw new Error('Falha ao gerar resposta WebRTC.');
+              }
+
+              await updateDoc(viewerDocRef, {
+                answerSdp: sdp,
+                status: 'answered',
+                updatedAt: serverTimestamp(),
+              });
+            } catch (err) {
+              console.error('Erro ao conectar como espectador:', err);
+              setViewerStatus('failed');
+              flashNotice('err', 'Não foi possível estabelecer a conexão de vídeo com o transmissor.');
+            }
+          })();
+        }
+      },
+      (err) => {
+        console.error('Erro ao acompanhar sinalização da sala:', err);
+      }
+    );
+
+    return unsubscribe;
+  }, [isWatching, watchingRoomId, watchingSessionId, user, attachVideoStream, flashNotice]);
+
+  // If the broadcaster stops the room while we're watching, exit viewer cleanly
+  useEffect(() => {
+    if (!isWatching || !watchingRoomId) return;
+    const room = rooms[watchingRoomId];
+    if (!room.isLive || (room.sessionId && room.sessionId !== watchingSessionId)) {
+      void leaveWatching(true);
+      flashNotice('ok', 'A transmissão nesta sala foi encerrada.');
+    }
+  }, [isWatching, watchingRoomId, watchingSessionId, rooms, leaveWatching, flashNotice]);
+
+  // Start broadcasting screen + audio
+  const handleStartBroadcast = async () => {
+    if (!user) {
+      await signInWithGoogle();
+      return;
+    }
+    if (!user.emailVerified) {
+      flashNotice('err', 'É necessário verificar seu e-mail Google para transmitir.');
+      return;
+    }
+    if (!canShareScreen) {
+      flashNotice('err', 'Seu navegador não oferece suporte à captura de tela. Use Chrome, Edge ou Firefox no computador.');
+      return;
+    }
+    if (selectedRoom.isLive && selectedRoom.broadcasterUid !== user.uid) {
+      flashNotice('err', 'Esta sala já possui uma transmissão ativa. Escolha a outra sala ou assista.');
+      return;
+    }
+
+    setStartingBroadcast(true);
+    setNotice(null);
+    audioEngine.playSfx('open');
+
+    try {
+      if (isWatching) {
+        await leaveWatching(true);
+      }
+      if (isBroadcasting && broadcastRoomId && broadcastRoomId !== selectedRoomId) {
+        await stopBroadcast(broadcastRoomId, true);
+      }
+
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: getVideoConstraints(selectedQuality),
+        audio: shareSystemAudio
+          ? {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+            }
+          : false,
+      });
+
+      const screenVideoTrack = displayStream.getVideoTracks()[0];
+      if (!screenVideoTrack) {
+        displayStream.getTracks().forEach((t) => t.stop());
+        throw new Error('Nenhuma fonte de vídeo selecionada.');
+      }
+
+      const screenAudioTracks = displayStream.getAudioTracks();
+      const gotScreenAudio = screenAudioTracks.length > 0;
+
+      let micStream: MediaStream | null = null;
+      let gotMic = false;
+      if (includeMic && navigator.mediaDevices.getUserMedia) {
+        try {
+          micStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          gotMic = micStream.getAudioTracks().length > 0;
+        } catch {
+          gotMic = false;
+        }
+      }
+
+      const combinedPreview = new MediaStream([
+        ...displayStream.getVideoTracks(),
+        ...screenAudioTracks,
+        ...(micStream ? micStream.getAudioTracks() : []),
+      ]);
+
+      displayStreamRef.current = displayStream;
+      micStreamRef.current = micStream;
+      previewStreamRef.current = combinedPreview;
+      setHasCapturedScreenAudio(gotScreenAudio);
+      setHasCapturedMic(gotMic);
+      setMicMuted(false);
+
+      // Listen for native browser "Stop sharing" button
+      screenVideoTrack.onended = () => {
+        void stopBroadcast(selectedRoomId, false);
+      };
+
+      const sessionId = makeSessionId();
+      const meta = STREAMING_ROOMS.find((r) => r.id === selectedRoomId) ?? STREAMING_ROOMS[0];
+      const displayName = (user.displayName ?? 'Membro').trim().slice(0, 60) || 'Membro';
+      const family = (familyName || displayName.split(/\s+/)[0] || 'Durin').trim().slice(0, 40) || 'Durin';
+      const title = streamTitleInput.trim().slice(0, 80);
+
+      await setDoc(doc(db, 'streamingRooms', selectedRoomId), {
+        roomId: selectedRoomId,
+        label: meta.label,
+        subtitle: meta.subtitle,
+        isLive: true,
+        broadcasterUid: user.uid,
+        broadcasterName: displayName,
+        broadcasterFamily: family,
+        quality: selectedQuality,
+        hasAudio: gotScreenAudio,
+        hasMic: gotMic,
+        streamTitle: title,
+        sessionId,
+        viewerCount: 0,
+        isPublic: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      setIsBroadcasting(true);
+      setBroadcastRoomId(selectedRoomId);
+      setBroadcastSessionId(sessionId);
+      attachVideoStream(combinedPreview, true);
+      startAudioMeter(combinedPreview);
+
+      if (shareSystemAudio && !gotScreenAudio) {
+        flashNotice(
+          'ok',
+          'Transmissão iniciada. Dica: para enviar o som do jogo/guia, marque "Compartilhar áudio" na janela do navegador.'
+        );
+      } else {
+        flashNotice('ok', `Transmitindo ao vivo na ${meta.label} (${getQualityMeta(selectedQuality).label}).`);
+      }
+    } catch (error) {
+      const errName = (error as { name?: string })?.name ?? '';
+      if (errName === 'NotAllowedError' || errName === 'AbortError') {
+        flashNotice('err', 'Compartilhamento cancelado pelo navegador.');
+      } else {
+        flashNotice(
+          'err',
+          error instanceof Error ? error.message : 'Não foi possível iniciar a transmissão de tela.'
+        );
+      }
+    } finally {
+      setStartingBroadcast(false);
+    }
+  };
+
+  // Join room as viewer
+  const handleWatchRoom = async (roomId: StreamingRoomId) => {
+    const room = rooms[roomId];
+    if (!room.isLive || !room.sessionId) return;
+    if (!user) {
+      await signInWithGoogle();
+      return;
+    }
+    if (!user.emailVerified) {
+      flashNotice('err', 'É necessário verificar seu e-mail Google para assistir à sala.');
+      return;
+    }
+
+    setJoiningRoom(true);
+    setNotice(null);
+    audioEngine.playSfx('open');
+
+    try {
+      if (isBroadcasting) {
+        await stopBroadcast(broadcastRoomId ?? undefined, true);
+      }
+      if (isWatching) {
+        await leaveWatching(true);
+      }
+
+      const viewerRef = doc(db, 'streamingRooms', roomId, 'viewers', user.uid);
+      // Clean any stale viewer doc from a previous broadcast session
+      await deleteDoc(viewerRef).catch(() => {});
+
+      const displayName = (user.displayName ?? 'Membro').trim().slice(0, 60) || 'Membro';
+      const family = (familyName || displayName.split(/\s+/)[0] || 'Durin').trim().slice(0, 40) || 'Durin';
+
+      await setDoc(viewerRef, {
+        viewerUid: user.uid,
+        viewerName: displayName,
+        viewerFamily: family,
+        sessionId: room.sessionId,
+        preferredQuality: viewerQualityPref,
+        status: 'waiting',
+        joinedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      setSelectedRoomId(roomId);
+      setIsWatching(true);
+      setWatchingRoomId(roomId);
+      setWatchingSessionId(room.sessionId);
+      setViewerStatus('connecting');
+      setAutoplayBlocked(false);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `streamingRooms/${roomId}/viewers/${user.uid}`);
+    } finally {
+      setJoiningRoom(false);
+    }
+  };
+
+  // Change quality live (broadcaster updates real track + SDP encoding; viewer stores preference)
+  const handleQualityChange = async (nextQuality: StreamQuality) => {
+    audioEngine.playSfx('click');
+    if (isBroadcasterOfSelected && broadcastRoomId && displayStreamRef.current) {
+      setSelectedQuality(nextQuality);
+      const videoTrack = displayStreamRef.current.getVideoTracks()[0];
+      if (videoTrack) {
+        try {
+          await videoTrack.applyConstraints(getVideoConstraints(nextQuality));
+        } catch {
+          // Display track may reject certain frameRate caps; bitrate parameters still apply below.
+        }
+      }
+      for (const pc of broadcasterPcsRef.current.values()) {
+        await applySenderQuality(pc, nextQuality);
+      }
+      try {
+        await updateDoc(doc(db, 'streamingRooms', broadcastRoomId), {
+          quality: nextQuality,
+          updatedAt: serverTimestamp(),
+        });
+        flashNotice('ok', `Qualidade alterada para ${getQualityMeta(nextQuality).label}.`);
+      } catch (err) {
+        console.error('Erro ao atualizar qualidade da sala:', err);
+      }
+      return;
+    }
+
+    if (isViewerOfSelected && watchingRoomId && user) {
+      setViewerQualityPref(nextQuality);
+      try {
+        await updateDoc(doc(db, 'streamingRooms', watchingRoomId, 'viewers', user.uid), {
+          preferredQuality: nextQuality,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-blocking preference update.
+      }
+      return;
+    }
+
+    setSelectedQuality(nextQuality);
+    setViewerQualityPref(nextQuality);
+  };
+
+  // Toggle broadcaster microphone
+  const handleToggleMic = async () => {
+    if (!isBroadcasterOfSelected || !broadcastRoomId) {
+      setIncludeMic((prev) => !prev);
+      return;
+    }
+    audioEngine.playSfx('click');
+
+    if (!micStreamRef.current) {
+      try {
+        const micStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        micStreamRef.current = micStream;
+        const mTrack = micStream.getAudioTracks()[0];
+        if (mTrack && previewStreamRef.current) {
+          previewStreamRef.current.addTrack(mTrack);
+          startAudioMeter(previewStreamRef.current);
+          // Renegotiate with already-connected viewers so they hear the mic immediately
+          for (const [viewerUid, pc] of broadcasterPcsRef.current.entries()) {
+            try {
+              pc.addTrack(mTrack, previewStreamRef.current);
+              const offer = await pc.createOffer();
+              await pc.setLocalDescription(offer);
+              await waitForIceGatheringComplete(pc, 2000);
+              const sdp = pc.localDescription?.sdp ?? '';
+              if (sdp && sdp.length <= 20000) {
+                answeredViewerIdsRef.current.delete(viewerUid);
+                await updateDoc(
+                  doc(db, 'streamingRooms', broadcastRoomId, 'viewers', viewerUid),
+                  {
+                    offerSdp: sdp,
+                    status: 'offering',
+                    updatedAt: serverTimestamp(),
+                  }
+                );
+              }
+            } catch {
+              // Non-blocking renegotiation per peer.
+            }
+          }
+        }
+        setHasCapturedMic(true);
+        setMicMuted(false);
+        await updateDoc(doc(db, 'streamingRooms', broadcastRoomId), {
+          hasMic: true,
+          updatedAt: serverTimestamp(),
+        });
+        flashNotice('ok', 'Microfone ativado.');
+      } catch {
+        flashNotice('err', 'Permissão de microfone negada no navegador.');
+      }
+      return;
+    }
+
+    const nextMuted = !micMuted;
+    setMicMuted(nextMuted);
+    for (const track of micStreamRef.current.getAudioTracks()) {
+      track.enabled = !nextMuted;
+    }
+    try {
+      await updateDoc(doc(db, 'streamingRooms', broadcastRoomId), {
+        hasMic: !nextMuted,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking update.
+    }
+  };
+
+  const handleToggleFullscreen = async () => {
+    audioEngine.playSfx('click');
+    const el = stageContainerRef.current;
+    if (!el) return;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await el.requestFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen denial.
+    }
+  };
+
+  const handleTogglePiP = async () => {
+    audioEngine.playSfx('click');
+    const el = videoRef.current;
+    if (!el || !document.pictureInPictureEnabled) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else {
+        await el.requestPictureInPicture();
+      }
+    } catch {
+      // Ignore PiP errors.
+    }
+  };
+
+  const handleAdminForceReset = async (roomId: StreamingRoomId) => {
+    if (!isAdmin) return;
+    setForceStopping(true);
+    try {
+      await updateDoc(doc(db, 'streamingRooms', roomId), {
+        isLive: false,
+        broadcasterUid: '',
+        broadcasterName: '',
+        broadcasterFamily: '',
+        quality: 'auto',
+        hasAudio: false,
+        hasMic: false,
+        streamTitle: '',
+        sessionId: '',
+        viewerCount: 0,
+        updatedAt: serverTimestamp(),
+      });
+      flashNotice('ok', 'Sala liberada pelo administrador.');
+    } catch (err) {
+      flashNotice('err', 'Não foi possível liberar a sala.');
+      console.error(err);
+    } finally {
+      setForceStopping(false);
+    }
+  };
+
+  const handleSelectRoom = (roomId: StreamingRoomId) => {
+    if (roomId === selectedRoomId) return;
+    audioEngine.playSfx('nav');
+    setSelectedRoomId(roomId);
+    setNotice(null);
+  };
+
+  const activeQuality = isBroadcasterOfSelected
+    ? selectedQuality
+    : isViewerOfSelected
+      ? viewerQualityPref
+      : selectedRoom.isLive
+        ? selectedRoom.quality
+        : selectedQuality;
+
+  const isAnyActiveStreamOnStage = isBroadcasterOfSelected || isViewerOfSelected;
+
+  return (
+    <section className="relative z-10 max-w-[1280px] mx-auto px-4 md:px-6 lg:px-8 py-10 md:py-14">
+      {/* Page Header */}
+      <div className="mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div>
+          <p className="text-xs tracking-[0.2em] text-[#c9a14a] mb-2">
+            Transmissão de Tela em Tempo Real
+          </p>
+          <h1 className="font-display text-3xl md:text-5xl font-semibold text-[#f2ece1] mb-2.5 text-balance">
+            Streaming da Guilda
+          </h1>
+          <p className="text-sm md:text-base text-[#bfb5a5] max-w-2xl">
+            Duas salas dedicadas para compartilhar tela com áudio e ajuste de qualidade entre automático, 720p e 1080p.
+          </p>
+        </div>
+
+        {!user && (
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={() => void signInWithGoogle()}
+            className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start md:self-auto"
+          >
+            {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+            Entrar com Google
+          </button>
+        )}
+      </div>
+
+      {notice && (
+        <div
+          className={`mb-6 px-4 py-3 border text-xs md:text-sm flex items-center gap-2.5 ${
+            notice.type === 'ok'
+              ? 'border-[#c9a14a]/45 bg-[#17130d] text-[#e6c678]'
+              : 'border-[#9e2424]/60 bg-[#1a0f0f] text-[#f09a9a]'
+          }`}
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{notice.text}</span>
+        </div>
+      )}
+
+      {/* Discord Web-Inspired Two-Column Workspace */}
+      <OrnateFrame className="overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-[276px_1fr] min-h-[580px]">
+          {/* Left Channel Rail */}
+          <aside className="border-b lg:border-b-0 lg:border-r border-[#c9a14a]/20 bg-[#0d0b09] flex flex-col">
+            <div className="px-4 py-3.5 border-b border-[#c9a14a]/16 flex items-center justify-between gap-2">
+              <span className="font-display text-sm font-semibold tracking-[0.08em] text-[#f2ece1]">
+                Salas de Transmissão
+              </span>
+              <span className="text-xs text-[#9c9282] tabular-nums">
+                2 salas
+              </span>
+            </div>
+
+            <div className="p-3 space-y-2">
+              {STREAMING_ROOMS.map((meta) => {
+                const room = rooms[meta.id];
+                const isSelected = selectedRoomId === meta.id;
+                const isMyBroadcast = isBroadcasting && broadcastRoomId === meta.id;
+                const isMyWatch = isWatching && watchingRoomId === meta.id;
+
+                return (
+                  <button
+                    key={meta.id}
+                    type="button"
+                    onClick={() => handleSelectRoom(meta.id)}
+                    className={`w-full text-left p-3 border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#19140e] border-[#c9a14a]/55'
+                        : 'bg-[#110f0c] border-[#c9a14a]/12 hover:border-[#c9a14a]/35'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Monitor
+                          className={`w-4 h-4 shrink-0 ${
+                            room.isLive ? 'text-[#e05858]' : isSelected ? 'text-[#e6c678]' : 'text-[#8f8574]'
+                          }`}
+                        />
+                        <span className="font-medium text-sm text-[#f2ece1] truncate">
+                          {meta.label}
+                        </span>
+                      </div>
+
+                      {room.isLive ? (
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#f09a9a] whitespace-nowrap shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#e05858] animate-pulse" />
+                          Ao vivo
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-[#7e7566] whitespace-nowrap shrink-0">
+                          Livre
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-[#9c9282] truncate mb-2">
+                      {meta.subtitle}
+                    </p>
+
+                    <div className="flex items-center gap-2 text-[11px] text-[#bfb5a5] tabular-nums">
+                      {room.isLive ? (
+                        <>
+                          <span className="truncate text-[#e6c678]">
+                            {isMyBroadcast ? 'Você transmitindo' : room.broadcasterFamily || room.broadcasterName}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="shrink-0">{getQualityMeta(room.quality).shortLabel}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="shrink-0 inline-flex items-center gap-1">
+                            <Users className="w-3 h-3" />
+                            {room.viewerCount}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-[#7e7566]">
+                          Pronta para transmitir
+                        </span>
+                      )}
+                    </div>
+
+                    {isMyWatch && (
+                      <p className="mt-1.5 text-[11px] text-[#e6c678]">
+                        Assistindo agora
+                      </p>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Room Activity / Viewers (shown to broadcaster) */}
+            {isBroadcasterOfSelected && (
+              <div className="px-4 py-3 border-t border-[#c9a14a]/16 flex-1 min-h-0 overflow-y-auto">
+                <div className="flex items-center justify-between text-xs text-[#a69c8c] mb-2">
+                  <span>Espectadores na sala</span>
+                  <span className="tabular-nums text-[#e6c678]">{roomViewers.length}</span>
+                </div>
+                {roomViewers.length === 0 ? (
+                  <p className="text-xs text-[#7e7566]">
+                    Aguardando membros entrarem para assistir...
+                  </p>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {roomViewers.map((v) => (
+                      <li
+                        key={v.viewerUid}
+                        className="flex items-center justify-between gap-2 text-xs text-[#d6cec0] py-1"
+                      >
+                        <span className="truncate">{v.viewerFamily || v.viewerName}</span>
+                        <span className="text-[11px] text-[#8f8574] whitespace-nowrap shrink-0">
+                          {getQualityMeta(v.preferredQuality).shortLabel}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {/* Quick Info Footer in Rail */}
+            <div className="mt-auto p-4 border-t border-[#c9a14a]/16 space-y-2 bg-[#0a0907]">
+              <div className="flex items-center gap-2 text-xs text-[#e6c678]">
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>Opções de qualidade</span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-[#9c9282]">
+                Automático adapta à rede · 720p HD (30 fps) · 1080p Alta Qualidade (60 fps).
+              </p>
+              {user && (
+                <div className="pt-2 border-t border-[#c9a14a]/12 flex items-center justify-between gap-2 text-[11px] text-[#bfb5a5]">
+                  <span className="truncate">
+                    {familyName || user.displayName || 'Membro'}
+                  </span>
+                  <span className="text-[#8f8574] whitespace-nowrap shrink-0">
+                    {isBroadcasting ? 'No ar' : isWatching ? 'Assistindo' : 'Conectado'}
+                  </span>
+                </div>
+              )}
+            </div>
+          </aside>
+
+          {/* Main Video Stage + Controls */}
+          <div className="flex flex-col bg-[#090807] min-w-0">
+            {/* Stage Top Header */}
+            <div className="px-4 md:px-6 py-3.5 border-b border-[#c9a14a]/18 bg-[#100e0b] flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <h2 className="font-display text-lg font-semibold text-[#f2ece1] truncate">
+                    {selectedRoomMeta.label} — {selectedRoomMeta.subtitle}
+                  </h2>
+                  {selectedRoom.isLive && (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f09a9a] whitespace-nowrap shrink-0">
+                      <Radio className="w-3.5 h-3.5 text-[#e05858]" />
+                      Ao vivo
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[#9c9282] tabular-nums">
+                  {selectedRoom.isLive ? (
+                    <>
+                      <span className="text-[#d6cec0]">
+                        {selectedRoom.streamTitle || `Transmissão de ${selectedRoom.broadcasterFamily || selectedRoom.broadcasterName}`}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{getQualityMeta(selectedRoom.quality).label}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{selectedRoom.viewerCount} assistindo</span>
+                      {actualResolution && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{actualResolution}</span>
+                        </>
+                      )}
+                      {isBroadcasterOfSelected && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatDuration(broadcastElapsed)}</span>
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <span>{selectedRoomMeta.description}</span>
+                  )}
+                </div>
+              </div>
+
+              {/* Audio State Metadata */}
+              {selectedRoom.isLive && (
+                <div className="flex items-center gap-3 text-xs text-[#bfb5a5] whitespace-nowrap shrink-0">
+                  <span className="inline-flex items-center gap-1">
+                    {selectedRoom.hasAudio ? (
+                      <Volume2 className="w-3.5 h-3.5 text-[#e6c678]" />
+                    ) : (
+                      <VolumeX className="w-3.5 h-3.5 text-[#7e7566]" />
+                    )}
+                    {selectedRoom.hasAudio ? 'Áudio da tela' : 'Sem áudio da tela'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    {selectedRoom.hasMic ? (
+                      <Mic className="w-3.5 h-3.5 text-[#e6c678]" />
+                    ) : (
+                      <MicOff className="w-3.5 h-3.5 text-[#7e7566]" />
+                    )}
+                    {selectedRoom.hasMic ? 'Mic ativo' : 'Mic mudo'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Video Stage Area */}
+            <div
+              ref={stageContainerRef}
+              className="relative flex-1 bg-[#050403] aspect-video max-h-[560px] w-full flex items-center justify-center overflow-hidden"
+            >
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted={isBroadcasterOfSelected ? true : viewerMuted}
+                className={`w-full h-full object-contain bg-[#050403] ${
+                  isAnyActiveStreamOnStage ? 'block' : 'hidden'
+                }`}
+              />
+
+              {/* Autoplay sound unlock button for viewers */}
+              {isViewerOfSelected && autoplayBlocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewerMuted(false);
+                    setAutoplayBlocked(false);
+                    if (videoRef.current) {
+                      videoRef.current.muted = false;
+                      videoRef.current.play().catch(() => {});
+                    }
+                  }}
+                  className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-2 px-4 py-2 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Volume2 className="w-4 h-4" />
+                  Ativar som da transmissão
+                </button>
+              )}
+
+              {/* Viewer connecting overlay */}
+              {isViewerOfSelected && viewerStatus !== 'connected' && (
+                <div className="pointer-events-none absolute top-4 left-4 z-10 px-3 py-1.5 bg-[#090807]/85 border border-[#c9a14a]/30 text-xs text-[#e6c678] flex items-center gap-2">
+                  {viewerStatus === 'connecting' && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  <span>{getSafeConnectionMessage(viewerStatus)}</span>
+                </div>
+              )}
+
+              {/* Broadcaster live self-preview notice */}
+              {isBroadcasterOfSelected && (
+                <div className="pointer-events-none absolute top-4 left-4 z-10 px-3 py-1.5 bg-[#090807]/85 border border-[#c9a14a]/30 text-xs text-[#f2ece1] flex items-center gap-2 tabular-nums">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#e05858] animate-pulse" />
+                  <span>Prévia da sua tela · {getQualityMeta(selectedQuality).label}</span>
+                  {!hasCapturedScreenAudio && (
+                    <span className="text-[#9c9282]">· sem som do sistema</span>
+                  )}
+                </div>
+              )}
+
+              {/* Idle / Waiting / Join State */}
+              {!isAnyActiveStreamOnStage && (
+                <div className="px-6 py-10 text-center max-w-xl mx-auto space-y-5">
+                  <div className="w-14 h-14 mx-auto border border-[#c9a14a]/35 bg-[#120f0b] flex items-center justify-center">
+                    <MonitorUp className="w-7 h-7 text-[#e6c678]" />
+                  </div>
+
+                  {selectedRoom.isLive ? (
+                    <>
+                      <div className="space-y-2">
+                        <p className="font-display text-2xl font-semibold text-[#f2ece1]">
+                          {selectedRoom.broadcasterFamily || selectedRoom.broadcasterName} está transmitindo
+                        </p>
+                        <p className="text-sm text-[#bfb5a5]">
+                          {selectedRoom.streamTitle || `Transmissão ao vivo em ${getQualityMeta(selectedRoom.quality).label}.`}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-center gap-3">
+                        <button
+                          type="button"
+                          disabled={joiningRoom}
+                          onClick={() => void handleWatchRoom(selectedRoomId)}
+                          className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {joiningRoom ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Monitor className="w-4 h-4" />
+                          )}
+                          {user ? 'Assistir Transmissão' : 'Entrar para Assistir'}
+                        </button>
+
+                        {isAdmin && selectedRoom.broadcasterUid !== user?.uid && (
+                          <button
+                            type="button"
+                            disabled={forceStopping}
+                            onClick={() => void handleAdminForceReset(selectedRoomId)}
+                            className="inline-flex items-center gap-2 px-4 py-3 border border-[#9e2424]/60 text-[#f09a9a] text-xs font-medium hover:bg-[#241111] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <ShieldAlert className="w-4 h-4" />
+                            Encerrar sala (Admin)
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="space-y-2">
+                        <p className="font-display text-2xl font-semibold text-[#f2ece1]">
+                          Nenhuma transmissão na {selectedRoomMeta.label}
+                        </p>
+                        <p className="text-sm text-[#a69c8c]">
+                          Escolha o título, áudio e qualidade de imagem abaixo e compartilhe sua tela com a guilda em tempo real.
+                        </p>
+                      </div>
+
+                      {/* Pre-stream setup form */}
+                      <div className="text-left space-y-3 pt-2">
+                        <input
+                          type="text"
+                          maxLength={80}
+                          placeholder="Título opcional (ex: Revisão Node War, Grind Gyfin...)"
+                          value={streamTitleInput}
+                          onChange={(e) => setStreamTitleInput(e.target.value)}
+                          className="w-full px-3.5 py-2.5 bg-[#12100d] border border-[#c9a14a]/25 text-sm text-[#f2ece1] placeholder:text-[#7e7566] focus:outline-none focus:border-[#e6c678]"
+                        />
+
+                        <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-[#cfc6b6]">
+                          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={shareSystemAudio}
+                              onChange={(e) => setShareSystemAudio(e.target.checked)}
+                              className="accent-[#c9a14a] w-4 h-4"
+                            />
+                            <span>Compartilhar áudio da tela</span>
+                          </label>
+                          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={includeMic}
+                              onChange={(e) => setIncludeMic(e.target.checked)}
+                              className="accent-[#c9a14a] w-4 h-4"
+                            />
+                            <span>Ativar microfone</span>
+                          </label>
+                        </div>
+
+                        <div className="flex flex-col items-center gap-2 pt-1">
+                          <span className="text-[11px] tracking-[0.12em] text-[#9c9282]">
+                            Qualidade de imagem
+                          </span>
+                          <div className="flex flex-wrap items-center justify-center gap-1 p-1 bg-[#12100d] border border-[#c9a14a]/22">
+                            {STREAM_QUALITY_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => void handleQualityChange(opt.id)}
+                                className={`px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                  selectedQuality === opt.id
+                                    ? 'bg-[#c9a14a] text-[#090807] font-semibold'
+                                    : 'text-[#bfb5a5] hover:text-[#f2ece1]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          <p className="text-[11px] text-[#8f8574]">
+                            {getQualityMeta(selectedQuality).detail}
+                          </p>
+                        </div>
+
+                        <div className="pt-2 flex justify-center">
+                          <button
+                            type="button"
+                            disabled={startingBroadcast || !canShareScreen}
+                            onClick={() => void handleStartBroadcast()}
+                            className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            {startingBroadcast ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <MonitorUp className="w-4 h-4" />
+                            )}
+                            {user ? 'Transmitir Tela' : 'Entrar e Transmitir'}
+                          </button>
+                        </div>
+
+                        {!canShareScreen && (
+                          <p className="text-center text-xs text-[#f09a9a]">
+                            Captura de tela disponível em navegadores desktop (Chrome, Edge ou Firefox).
+                          </p>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Discord-style Bottom Control Dock */}
+            <div className="px-4 md:px-6 py-3.5 border-t border-[#c9a14a]/20 bg-[#100e0b] flex flex-wrap items-center justify-between gap-3">
+              {/* Left Action Group: Stream / Watch / Mic / Audio Volume */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                {isBroadcasterOfSelected ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void stopBroadcast(selectedRoomId)}
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-[#9e2424] text-[#f2ece1] text-xs font-semibold hover:bg-[#b83232] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <MonitorOff className="w-4 h-4" />
+                      Parar Transmissão
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleMic()}
+                      aria-label={micMuted || !hasCapturedMic ? 'Ativar microfone' : 'Silenciar microfone'}
+                      className={`inline-flex items-center gap-2 px-3.5 py-2 border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        !hasCapturedMic || micMuted
+                          ? 'bg-[#1a1212] border-[#9e2424]/55 text-[#f09a9a]'
+                          : 'bg-[#17130d] border-[#c9a14a]/35 text-[#e6c678]'
+                      }`}
+                    >
+                      {!hasCapturedMic || micMuted ? (
+                        <MicOff className="w-4 h-4" />
+                      ) : (
+                        <Mic className="w-4 h-4" />
+                      )}
+                      {!hasCapturedMic ? 'Ativar mic' : micMuted ? 'Mic mudo' : 'Mic ativo'}
+                    </button>
+
+                    {/* Live Audio Level Bar driven by Web Audio API */}
+                    <div
+                      aria-label="Nível de áudio"
+                      className="hidden sm:flex items-center gap-1.5 px-2.5 py-2 border border-[#c9a14a]/16 bg-[#0b0907]"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 text-[#a69c8c]" />
+                      <div className="w-16 h-1.5 bg-[#241f18] overflow-hidden">
+                        <div
+                          className="h-full bg-[#c9a14a] transition-all duration-75"
+                          style={{ width: `${audioLevel}%` }}
+                        />
+                      </div>
+                    </div>
+                  </>
+                ) : isViewerOfSelected ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void leaveWatching()}
+                      className="inline-flex items-center gap-2 px-4 py-2 border border-[#c9a14a]/40 text-[#e6c678] text-xs font-semibold hover:border-[#e6c678] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Sair da Sala
+                    </button>
+
+                    <div className="inline-flex items-center gap-2 px-3 py-1.5 border border-[#c9a14a]/20 bg-[#14110d]">
+                      <button
+                        type="button"
+                        aria-label={viewerMuted ? 'Ativar som' : 'Silenciar som'}
+                        onClick={() => {
+                          setViewerMuted((prev) => !prev);
+                          setAutoplayBlocked(false);
+                        }}
+                        className="text-[#e6c678] hover:text-[#f2ece1] transition-colors cursor-pointer"
+                      >
+                        {viewerMuted || viewerVolume === 0 ? (
+                          <VolumeX className="w-4 h-4" />
+                        ) : (
+                          <Volume2 className="w-4 h-4" />
+                        )}
+                      </button>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={viewerMuted ? 0 : viewerVolume}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setViewerVolume(val);
+                          if (val > 0 && viewerMuted) setViewerMuted(false);
+                        }}
+                        aria-label="Volume da transmissão"
+                        className="w-20 accent-[#c9a14a] cursor-pointer"
+                      />
+                      <span className="text-[11px] text-[#a69c8c] tabular-nums w-8 text-right">
+                        {viewerMuted ? '0%' : `${viewerVolume}%`}
+                      </span>
+                    </div>
+                  </>
+                ) : selectedRoom.isLive ? (
+                  <button
+                    type="button"
+                    disabled={joiningRoom}
+                    onClick={() => void handleWatchRoom(selectedRoomId)}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Monitor className="w-4 h-4" />
+                    Assistir
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={startingBroadcast || !canShareScreen}
+                    onClick={() => void handleStartBroadcast()}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <MonitorUp className="w-4 h-4" />
+                    Transmitir Tela
+                  </button>
+                )}
+              </div>
+
+              {/* Right Control Group: Quality Selector + PiP + Fullscreen */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  role="group"
+                  aria-label="Qualidade da imagem"
+                  className="inline-flex items-center gap-0.5 p-0.5 bg-[#0b0907] border border-[#c9a14a]/22"
+                >
+                  {STREAM_QUALITY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.detail}
+                      onClick={() => void handleQualityChange(opt.id)}
+                      className={`px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        activeQuality === opt.id
+                          ? 'bg-[#c9a14a] text-[#090807] font-semibold'
+                          : 'text-[#bfb5a5] hover:text-[#f2ece1]'
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  ))}
+                </div>
+
+                {isAnyActiveStreamOnStage && canUsePiP && (
+                  <button
+                    type="button"
+                    aria-label="Janela flutuante"
+                    title="Janela flutuante (Picture-in-Picture)"
+                    onClick={() => void handleTogglePiP()}
+                    className="inline-flex items-center justify-center w-9 h-9 border border-[#c9a14a]/25 text-[#cfc6b6] hover:border-[#c9a14a] hover:text-[#e6c678] transition-colors cursor-pointer"
+                  >
+                    <PictureInPicture2 className="w-4 h-4" />
+                  </button>
+                )}
+
+                {isAnyActiveStreamOnStage && (
+                  <button
+                    type="button"
+                    aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                    title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                    onClick={() => void handleToggleFullscreen()}
+                    className="inline-flex items-center justify-center w-9 h-9 border border-[#c9a14a]/25 text-[#cfc6b6] hover:border-[#c9a14a] hover:text-[#e6c678] transition-colors cursor-pointer"
+                  >
+                    {isFullscreen ? (
+                      <Minimize2 className="w-4 h-4" />
+                    ) : (
+                      <Maximize2 className="w-4 h-4" />
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </OrnateFrame>
+
+      {/* Helpful Quality Reference Row */}
+      <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+        {STREAM_QUALITY_OPTIONS.map((opt) => (
+          <div
+            key={opt.id}
+            className="p-4 border border-[#c9a14a]/16 bg-[#100e0b]"
+          >
+            <p className="font-display text-sm font-semibold text-[#f2ece1] mb-1">
+              {opt.label}
+            </p>
+            <p className="text-xs text-[#9c9282] tabular-nums">
+              {opt.detail}
+            </p>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}

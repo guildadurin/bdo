@@ -620,6 +620,94 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidStreamingRoom(data, roomId) {
+      return data.keys().hasAll([
+        'roomId',
+        'label',
+        'subtitle',
+        'isLive',
+        'broadcasterUid',
+        'broadcasterName',
+        'broadcasterFamily',
+        'quality',
+        'hasAudio',
+        'hasMic',
+        'streamTitle',
+        'sessionId',
+        'viewerCount',
+        'isPublic',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'roomId',
+        'label',
+        'subtitle',
+        'isLive',
+        'broadcasterUid',
+        'broadcasterName',
+        'broadcasterFamily',
+        'quality',
+        'hasAudio',
+        'hasMic',
+        'streamTitle',
+        'sessionId',
+        'viewerCount',
+        'isPublic',
+        'updatedAt'
+      ]) &&
+      data.roomId is string && data.roomId == roomId && data.roomId in ['sala-1', 'sala-2'] &&
+      data.label is string && data.label.size() >= 2 && data.label.size() <= 40 &&
+      data.subtitle is string && data.subtitle.size() >= 2 && data.subtitle.size() <= 60 &&
+      data.isLive is bool &&
+      data.broadcasterUid is string && data.broadcasterUid.size() <= 128 &&
+      data.broadcasterName is string && data.broadcasterName.size() <= 60 &&
+      data.broadcasterFamily is string && data.broadcasterFamily.size() <= 40 &&
+      data.quality is string && data.quality in ['auto', '720p', '1080p'] &&
+      data.hasAudio is bool &&
+      data.hasMic is bool &&
+      data.streamTitle is string && data.streamTitle.size() <= 80 &&
+      data.sessionId is string && data.sessionId.size() <= 64 &&
+      (!data.isLive || (data.broadcasterUid.size() >= 1 && data.sessionId.size() >= 4)) &&
+      data.viewerCount is int && data.viewerCount >= 0 && data.viewerCount <= 100 &&
+      data.isPublic is bool &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidStreamingViewer(data, viewerUid) {
+      return data.keys().hasAll([
+        'viewerUid',
+        'viewerName',
+        'viewerFamily',
+        'sessionId',
+        'preferredQuality',
+        'status',
+        'joinedAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'viewerUid',
+        'viewerName',
+        'viewerFamily',
+        'sessionId',
+        'preferredQuality',
+        'status',
+        'offerSdp',
+        'answerSdp',
+        'joinedAt',
+        'updatedAt'
+      ]) &&
+      data.viewerUid is string && data.viewerUid == viewerUid && data.viewerUid.size() >= 1 && data.viewerUid.size() <= 128 &&
+      data.viewerName is string && data.viewerName.size() >= 1 && data.viewerName.size() <= 60 &&
+      data.viewerFamily is string && data.viewerFamily.size() >= 1 && data.viewerFamily.size() <= 40 &&
+      data.sessionId is string && data.sessionId.size() >= 4 && data.sessionId.size() <= 64 &&
+      data.preferredQuality is string && data.preferredQuality in ['auto', '720p', '1080p'] &&
+      data.status is string && data.status in ['waiting', 'offering', 'answered', 'connected'] &&
+      (!('offerSdp' in data) || (data.offerSdp is string && data.offerSdp.size() <= 20000)) &&
+      (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 20000)) &&
+      data.joinedAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && isAdmin();
       allow list, write: if false;
@@ -1063,6 +1151,118 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if isValidId(streamerId) && isAdmin();
+    }
+
+    match /streamingRooms/{roomId} {
+      allow get: if isValidId(roomId) && roomId in ['sala-1', 'sala-2'] && existing().isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isVerifiedUser() &&
+        isValidId(roomId) &&
+        roomId in ['sala-1', 'sala-2'] &&
+        isValidStreamingRoom(incoming(), roomId) &&
+        incoming().isPublic == true &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (incoming().broadcasterUid == request.auth.uid && incoming().isLive == true));
+      allow update: if isVerifiedUser() &&
+        isValidId(roomId) &&
+        roomId in ['sala-1', 'sala-2'] &&
+        isValidStreamingRoom(incoming(), roomId) &&
+        incoming().roomId == existing().roomId &&
+        incoming().isPublic == true &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            existing().isLive == false &&
+            incoming().isLive == true &&
+            incoming().broadcasterUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'isLive',
+              'broadcasterUid',
+              'broadcasterName',
+              'broadcasterFamily',
+              'quality',
+              'hasAudio',
+              'hasMic',
+              'streamTitle',
+              'sessionId',
+              'viewerCount',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            existing().isLive == true &&
+            existing().broadcasterUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'isLive',
+              'broadcasterUid',
+              'broadcasterName',
+              'broadcasterFamily',
+              'quality',
+              'hasAudio',
+              'hasMic',
+              'streamTitle',
+              'sessionId',
+              'viewerCount',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(roomId) && isAdmin();
+
+      match /viewers/{viewerUid} {
+        allow get: if isValidId(roomId) &&
+          isValidId(viewerUid) &&
+          roomId in ['sala-1', 'sala-2'] &&
+          isVerifiedUser() && (
+            isAdmin() ||
+            existing().viewerUid == request.auth.uid ||
+            get(/databases/$(database)/documents/streamingRooms/$(roomId)).data.broadcasterUid == request.auth.uid
+          );
+        allow list: if roomId in ['sala-1', 'sala-2'] &&
+          isVerifiedUser() && (
+            isAdmin() ||
+            resource.data.viewerUid == request.auth.uid ||
+            get(/databases/$(database)/documents/streamingRooms/$(roomId)).data.broadcasterUid == request.auth.uid
+          );
+        allow create: if isVerifiedUser() &&
+          isValidId(roomId) &&
+          isValidId(viewerUid) &&
+          roomId in ['sala-1', 'sala-2'] &&
+          viewerUid == request.auth.uid &&
+          isValidStreamingViewer(incoming(), viewerUid) &&
+          incoming().status == 'waiting' &&
+          incoming().joinedAt == request.time &&
+          incoming().updatedAt == request.time &&
+          get(/databases/$(database)/documents/streamingRooms/$(roomId)).data.isLive == true &&
+          get(/databases/$(database)/documents/streamingRooms/$(roomId)).data.sessionId == incoming().sessionId;
+        allow update: if isVerifiedUser() &&
+          isValidId(roomId) &&
+          isValidId(viewerUid) &&
+          roomId in ['sala-1', 'sala-2'] &&
+          isValidStreamingViewer(incoming(), viewerUid) &&
+          incoming().viewerUid == existing().viewerUid &&
+          incoming().sessionId == existing().sessionId &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (
+              get(/databases/$(database)/documents/streamingRooms/$(roomId)).data.broadcasterUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['offerSdp', 'status', 'updatedAt'])
+            ) ||
+            (
+              viewerUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'status', 'preferredQuality', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() &&
+          isValidId(roomId) &&
+          isValidId(viewerUid) &&
+          roomId in ['sala-1', 'sala-2'] && (
+            viewerUid == request.auth.uid ||
+            get(/databases/$(database)/documents/streamingRooms/$(roomId)).data.broadcasterUid == request.auth.uid ||
+            isAdmin()
+          );
+      }
     }
   }
 }

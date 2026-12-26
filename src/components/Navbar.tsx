@@ -19,6 +19,7 @@ const NAV_ITEMS: { id: GuildPage; label: string }[] = [
   { id: 'regras', label: 'Regras' },
   { id: 'taverna', label: 'Taverna' },
   { id: 'streamers', label: 'Streamers' },
+  { id: 'streaming', label: 'Streaming' },
 ];
 
 export function Navbar({ activePage, onNavigate }: NavbarProps) {
@@ -33,7 +34,7 @@ export function Navbar({ activePage, onNavigate }: NavbarProps) {
 
   return (
     <header className="sticky top-0 z-40 w-full bg-[#090807]/88 backdrop-blur-md border-b border-[#c9a14a]/22">
-      <div className="max-w-[1200px] mx-auto px-5 md:px-8 h-16 flex items-center justify-between gap-6 lg:gap-8">
+      <div className="max-w-[1280px] mx-auto px-4 md:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 lg:gap-6">
         {/* Zone 1: Single-line brand wordmark with circular crest */}
         <button
           type="button"
@@ -47,7 +48,7 @@ export function Navbar({ activePage, onNavigate }: NavbarProps) {
         </button>
 
         {/* Zone 2: Concise single-line navigation links */}
-        <nav aria-label="Navegação principal" className="hidden md:flex items-center gap-4 lg:gap-6">
+        <nav aria-label="Navegação principal" className="hidden md:flex items-center gap-3 lg:gap-5 xl:gap-6">
           {NAV_ITEMS.map((item) => {
             const isActive = activePage === item.id;
             return (
@@ -55,7 +56,7 @@ export function Navbar({ activePage, onNavigate }: NavbarProps) {
                 key={item.id}
                 type="button"
                 onClick={() => handleSelect(item.id)}
-                className={`relative py-1.5 text-sm tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`relative py-1.5 text-[13px] lg:text-sm tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive ? 'text-[#e6c678] font-medium' : 'text-[#cfc6b6] hover:text-[#f2ece1]'
                 }`}
               >

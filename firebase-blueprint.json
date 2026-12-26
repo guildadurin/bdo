@@ -320,6 +320,47 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "tier", "platform", "channelUrl", "description", "order", "isPublic", "updatedBy", "updatedAt"]
+    },
+    "StreamingRoom": {
+      "title": "StreamingRoom",
+      "description": "Sala de transmissão de tela em tempo real estilo Discord Web da Guilda Durin (sala-1 ou sala-2)",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "enum": ["sala-1", "sala-2"] },
+        "label": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "subtitle": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "isLive": { "type": "boolean" },
+        "broadcasterUid": { "type": "string", "maxLength": 128 },
+        "broadcasterName": { "type": "string", "maxLength": 60 },
+        "broadcasterFamily": { "type": "string", "maxLength": 40 },
+        "quality": { "type": "string", "enum": ["auto", "720p", "1080p"] },
+        "hasAudio": { "type": "boolean" },
+        "hasMic": { "type": "boolean" },
+        "streamTitle": { "type": "string", "maxLength": 80 },
+        "sessionId": { "type": "string", "maxLength": 64 },
+        "viewerCount": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "label", "subtitle", "isLive", "broadcasterUid", "broadcasterName", "broadcasterFamily", "quality", "hasAudio", "hasMic", "streamTitle", "sessionId", "viewerCount", "isPublic", "updatedAt"]
+    },
+    "StreamingViewer": {
+      "title": "StreamingViewer",
+      "description": "Sinalização WebRTC e presença de espectador em uma sala de transmissão de tela",
+      "type": "object",
+      "properties": {
+        "viewerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "viewerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "viewerFamily": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "sessionId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "preferredQuality": { "type": "string", "enum": ["auto", "720p", "1080p"] },
+        "status": { "type": "string", "enum": ["waiting", "offering", "answered", "connected"] },
+        "offerSdp": { "type": "string", "maxLength": 20000 },
+        "answerSdp": { "type": "string", "maxLength": 20000 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["viewerUid", "viewerName", "viewerFamily", "sessionId", "preferredQuality", "status", "joinedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -378,6 +419,14 @@
     "/streamers/{streamerId}": {
       "schema": { "$ref": "#/entities/Streamer" },
       "description": "Streamers parceiros (destacados) e indicados pela Guilda Durin"
+    },
+    "/streamingRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/StreamingRoom" },
+      "description": "Estado das duas salas de transmissão de tela em tempo real (sala-1 e sala-2)"
+    },
+    "/streamingRooms/{roomId}/viewers/{viewerUid}": {
+      "schema": { "$ref": "#/entities/StreamingViewer" },
+      "description": "Sinalização WebRTC privada entre transmissor e cada espectador da sala"
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
