@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   query,
   serverTimestamp,
@@ -12,6 +13,7 @@ import {
 import {
   AlertCircle,
   Loader2,
+  Lock,
   Maximize2,
   Mic,
   MicOff,
@@ -34,6 +36,7 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   STREAM_QUALITY_OPTIONS,
   STREAMING_ROOMS,
+  type GuildPage,
   type StreamQuality,
   type StreamingRoomId,
   type StreamingRoomMeta,
@@ -172,13 +175,21 @@ function getSafeConnectionMessage(state: string): string {
   return 'Aguardando sinal';
 }
 
-export function StreamingPage() {
-  const { user, isAdmin, familyName, signInWithGoogle, signingIn } = useAuth();
+export function StreamingPage({
+  onNavigate,
+}: {
+  onNavigate?: (page: GuildPage) => void;
+}) {
+  const { user, authReady, isAdmin, familyName, signInWithGoogle, signingIn } = useAuth();
+
+  const [checkingApproval, setCheckingApproval] = useState(true);
+  const [hasApprovedDoc, setHasApprovedDoc] = useState(false);
 
   const [selectedRoomId, setSelectedRoomId] = useState<StreamingRoomId>('sala-1');
   const [rooms, setRooms] = useState<Record<StreamingRoomId, StreamingRoomRecord>>({
     'sala-1': makeEmptyRoom(STREAMING_ROOMS[0]),
     'sala-2': makeEmptyRoom(STREAMING_ROOMS[1]),
+    'sala-3': makeEmptyRoom(STREAMING_ROOMS[2]),
   });
 
   // Setup options before/during broadcast
@@ -253,9 +264,44 @@ export function StreamingPage() {
   const canUsePiP =
     typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
 
+  const canUseRooms = Boolean(isAdmin || (user?.emailVerified && hasApprovedDoc));
+
   const flashNotice = useCallback((type: 'ok' | 'err', text: string) => {
     setNotice({ type, text });
   }, []);
+
+  // Verify authoritative approval status (approvedUsers/{uid})
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setHasApprovedDoc(false);
+      setCheckingApproval(false);
+      return;
+    }
+    if (isAdmin) {
+      setHasApprovedDoc(true);
+      setCheckingApproval(false);
+      return;
+    }
+
+    let cancelled = false;
+    setCheckingApproval(true);
+    getDoc(doc(db, 'approvedUsers', user.uid))
+      .then((snap) => {
+        if (cancelled) return;
+        setHasApprovedDoc(snap.exists() && Boolean(snap.data()?.approved));
+      })
+      .catch(() => {
+        if (!cancelled) setHasApprovedDoc(false);
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingApproval(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, isAdmin]);
 
   // Subscribe to both streaming rooms in real time
   useEffect(() => {
@@ -270,18 +316,17 @@ export function StreamingPage() {
           const next: Record<StreamingRoomId, StreamingRoomRecord> = {
             'sala-1': prev['sala-1'] ?? makeEmptyRoom(STREAMING_ROOMS[0]),
             'sala-2': prev['sala-2'] ?? makeEmptyRoom(STREAMING_ROOMS[1]),
+            'sala-3': prev['sala-3'] ?? makeEmptyRoom(STREAMING_ROOMS[2]),
           };
           for (const d of snap.docs) {
             const data = d.data();
             const rid = String(data.roomId ?? d.id) as StreamingRoomId;
-            if (rid !== 'sala-1' && rid !== 'sala-2') continue;
+            if (rid !== 'sala-1' && rid !== 'sala-2' && rid !== 'sala-3') continue;
+            const meta = STREAMING_ROOMS.find((m) => m.id === rid) ?? STREAMING_ROOMS[0];
             next[rid] = {
               roomId: rid,
-              label: String(data.label ?? (rid === 'sala-1' ? 'Sala 1' : 'Sala 2')),
-              subtitle: String(
-                data.subtitle ??
-                  (rid === 'sala-1' ? 'Guerra de Nós & Estratégia' : 'PvE, Grind & Comunidade')
-              ),
+              label: String(data.label ?? meta.label),
+              subtitle: String(data.subtitle ?? meta.subtitle),
               isLive: Boolean(data.isLive),
               broadcasterUid: String(data.broadcasterUid ?? ''),
               broadcasterName: String(data.broadcasterName ?? ''),
@@ -799,12 +844,16 @@ export function StreamingPage() {
       flashNotice('err', 'É necessário verificar seu e-mail Google para transmitir.');
       return;
     }
+    if (!canUseRooms) {
+      flashNotice('err', 'Somente membros com candidatura aprovada podem usar as salas de transmissão.');
+      return;
+    }
     if (!canShareScreen) {
       flashNotice('err', 'Seu navegador não oferece suporte à captura de tela. Use Chrome, Edge ou Firefox no computador.');
       return;
     }
     if (selectedRoom.isLive && selectedRoom.broadcasterUid !== user.uid) {
-      flashNotice('err', 'Esta sala já possui uma transmissão ativa. Escolha a outra sala ou assista.');
+      flashNotice('err', 'Esta sala já possui uma transmissão ativa. Escolha outra sala ou assista.');
       return;
     }
 
@@ -938,6 +987,10 @@ export function StreamingPage() {
     }
     if (!user.emailVerified) {
       flashNotice('err', 'É necessário verificar seu e-mail Google para assistir à sala.');
+      return;
+    }
+    if (!canUseRooms) {
+      flashNotice('err', 'Somente membros com candidatura aprovada podem acessar as salas de transmissão.');
       return;
     }
 
@@ -1184,7 +1237,7 @@ export function StreamingPage() {
             Streaming da Guilda
           </h1>
           <p className="text-sm md:text-base text-[#bfb5a5] max-w-2xl">
-            Duas salas dedicadas para compartilhar tela com áudio e ajuste de qualidade entre automático, 720p e 1080p.
+            Três salas dedicadas para compartilhar tela com áudio e ajuste de qualidade entre automático, 720p e 1080p. Acesso exclusivo para membros com candidatura aprovada.
           </p>
         </div>
 
@@ -1224,7 +1277,7 @@ export function StreamingPage() {
                 Salas de Transmissão
               </span>
               <span className="text-xs text-[#9c9282] tabular-nums">
-                2 salas
+                3 salas
               </span>
             </div>
 
@@ -1480,14 +1533,84 @@ export function StreamingPage() {
                 </div>
               )}
 
-              {/* Idle / Waiting / Join State */}
+              {/* Idle / Waiting / Join / Approval Gate State */}
               {!isAnyActiveStreamOnStage && (
                 <div className="px-6 py-10 text-center max-w-xl mx-auto space-y-5">
                   <div className="w-14 h-14 mx-auto border border-[#c9a14a]/35 bg-[#120f0b] flex items-center justify-center">
-                    <MonitorUp className="w-7 h-7 text-[#e6c678]" />
+                    {!checkingApproval && user && !canUseRooms ? (
+                      <Lock className="w-7 h-7 text-[#e6c678]" />
+                    ) : (
+                      <MonitorUp className="w-7 h-7 text-[#e6c678]" />
+                    )}
                   </div>
 
-                  {selectedRoom.isLive ? (
+                  {!user ? (
+                    <>
+                      <div className="space-y-2">
+                        <p className="font-display text-2xl font-semibold text-[#f2ece1]">
+                          Acesso restrito a membros aprovados
+                        </p>
+                        <p className="text-sm text-[#a69c8c]">
+                          {selectedRoom.isLive
+                            ? `${selectedRoom.broadcasterFamily || selectedRoom.broadcasterName} está transmitindo na ${selectedRoomMeta.label}. Entre com sua conta Google aprovada para assistir ou transmitir.`
+                            : 'Entre com sua conta Google para verificar se sua candidatura está aprovada e utilizar as salas de transmissão.'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-3">
+                        <button
+                          type="button"
+                          disabled={signingIn}
+                          onClick={() => void signInWithGoogle()}
+                          className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+                          Entrar com Google
+                        </button>
+                        {onNavigate && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              audioEngine.playSfx('nav');
+                              onNavigate('recrutamento');
+                            }}
+                            className="inline-flex items-center gap-2 px-5 py-3 border border-[#c9a14a]/35 text-[#e6c678] text-sm font-medium hover:border-[#e6c678] transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Ir para Recrutamento
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  ) : checkingApproval ? (
+                    <div className="flex items-center justify-center gap-2.5 text-sm text-[#bfb5a5] py-4">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#c9a14a]" />
+                      <span>Verificando sua aprovação...</span>
+                    </div>
+                  ) : !canUseRooms ? (
+                    <>
+                      <div className="space-y-2">
+                        <p className="font-display text-2xl font-semibold text-[#f2ece1]">
+                          Candidatura ainda não aprovada
+                        </p>
+                        <p className="text-sm text-[#a69c8c]">
+                          Somente membros com a candidatura aprovada pelo administrador podem assistir ou transmitir nas salas da Guilda Durin.
+                        </p>
+                      </div>
+                      {onNavigate && (
+                        <div className="flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              audioEngine.playSfx('nav');
+                              onNavigate('recrutamento');
+                            }}
+                            className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Ir para Recrutamento
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : selectedRoom.isLive ? (
                     <>
                       <div className="space-y-2">
                         <p className="font-display text-2xl font-semibold text-[#f2ece1]">
@@ -1510,7 +1633,7 @@ export function StreamingPage() {
                           ) : (
                             <Monitor className="w-4 h-4" />
                           )}
-                          {user ? 'Assistir Transmissão' : 'Entrar para Assistir'}
+                          Assistir Transmissão
                         </button>
 
                         {isAdmin && selectedRoom.broadcasterUid !== user?.uid && (
@@ -1542,7 +1665,11 @@ export function StreamingPage() {
                         <input
                           type="text"
                           maxLength={80}
-                          placeholder="Título opcional (ex: Revisão Node War, Grind Gyfin...)"
+                          placeholder={
+                            selectedRoomId === 'sala-3'
+                              ? 'Título opcional (ex: Filme, outro jogo, tutorial...)'
+                              : 'Título opcional (ex: Revisão Node War, Grind Gyfin...)'
+                          }
                           value={streamTitleInput}
                           onChange={(e) => setStreamTitleInput(e.target.value)}
                           className="w-full px-3.5 py-2.5 bg-[#12100d] border border-[#c9a14a]/25 text-sm text-[#f2ece1] placeholder:text-[#7e7566] focus:outline-none focus:border-[#e6c678]"
@@ -1606,7 +1733,7 @@ export function StreamingPage() {
                             ) : (
                               <MonitorUp className="w-4 h-4" />
                             )}
-                            {user ? 'Transmitir Tela' : 'Entrar e Transmitir'}
+                            Transmitir Tela
                           </button>
                         </div>
 
@@ -1713,6 +1840,11 @@ export function StreamingPage() {
                       </span>
                     </div>
                   </>
+                ) : !canUseRooms ? (
+                  <span className="inline-flex items-center gap-2 text-xs text-[#a69c8c]">
+                    <Lock className="w-3.5 h-3.5 text-[#c9a14a]" />
+                    <span>Acesso exclusivo para candidaturas aprovadas</span>
+                  </span>
                 ) : selectedRoom.isLive ? (
                   <button
                     type="button"

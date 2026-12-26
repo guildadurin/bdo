@@ -323,10 +323,10 @@
     },
     "StreamingRoom": {
       "title": "StreamingRoom",
-      "description": "Sala de transmissão de tela em tempo real estilo Discord Web da Guilda Durin (sala-1 ou sala-2)",
+      "description": "Sala de transmissão de tela em tempo real da Guilda Durin (sala-1, sala-2 ou sala-3), uso restrito a candidaturas aprovadas",
       "type": "object",
       "properties": {
-        "roomId": { "type": "string", "enum": ["sala-1", "sala-2"] },
+        "roomId": { "type": "string", "enum": ["sala-1", "sala-2", "sala-3"] },
         "label": { "type": "string", "minLength": 2, "maxLength": 40 },
         "subtitle": { "type": "string", "minLength": 2, "maxLength": 60 },
         "isLive": { "type": "boolean" },
@@ -422,7 +422,7 @@
     },
     "/streamingRooms/{roomId}": {
       "schema": { "$ref": "#/entities/StreamingRoom" },
-      "description": "Estado das duas salas de transmissão de tela em tempo real (sala-1 e sala-2)"
+      "description": "Estado das três salas de transmissão de tela em tempo real (sala-1, sala-2 e sala-3); uso restrito a aprovados e administradores"
     },
     "/streamingRooms/{roomId}/viewers/{viewerUid}": {
       "schema": { "$ref": "#/entities/StreamingViewer" },

@@ -80,7 +80,7 @@ function AppShell() {
               {activePage === 'regras' && <RulesPage onNavigate={navigate} />}
               {activePage === 'taverna' && <TavernaPage />}
               {activePage === 'streamers' && <StreamersPage />}
-              {activePage === 'streaming' && <StreamingPage />}
+              {activePage === 'streaming' && <StreamingPage onNavigate={navigate} />}
               {activePage === 'recrutamento' && <RecruitmentPage />}
               {activePage === 'admin' && <AdminPage onNavigate={navigate} />}
             </motion.div>

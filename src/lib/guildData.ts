@@ -95,7 +95,7 @@ export function sanitizeExternalUrl(raw: string | undefined | null): string {
   return '';
 }
 
-export type StreamingRoomId = 'sala-1' | 'sala-2';
+export type StreamingRoomId = 'sala-1' | 'sala-2' | 'sala-3';
 export type StreamQuality = 'auto' | '720p' | '1080p';
 export type StreamViewerStatus = 'waiting' | 'offering' | 'answered' | 'connected';
 
@@ -118,6 +118,12 @@ export const STREAMING_ROOMS: StreamingRoomMeta[] = [
     label: 'Sala 2',
     subtitle: 'PvE, Grind & Comunidade',
     description: 'Compartilhe sessões de grind, builds, chefes mundiais e encontros da irmandade.',
+  },
+  {
+    id: 'sala-3',
+    label: 'Sala 3',
+    subtitle: 'Conteúdos Diversos',
+    description: 'Espaço livre para transmissões variadas, outros jogos, tutoriais e bate-papo com a guilda.',
   },
 ];
 
