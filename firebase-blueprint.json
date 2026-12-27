@@ -350,6 +350,7 @@
       "type": "object",
       "properties": {
         "viewerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "broadcasterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "viewerName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "viewerFamily": { "type": "string", "minLength": 1, "maxLength": 40 },
         "sessionId": { "type": "string", "minLength": 4, "maxLength": 64 },
@@ -360,7 +361,23 @@
         "joinedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["viewerUid", "viewerName", "viewerFamily", "sessionId", "preferredQuality", "status", "joinedAt", "updatedAt"]
+      "required": ["viewerUid", "broadcasterUid", "viewerName", "viewerFamily", "sessionId", "preferredQuality", "status", "joinedAt", "updatedAt"]
+    },
+    "StreamingIceCandidate": {
+      "title": "StreamingIceCandidate",
+      "description": "Candidato ICE (Trickle ICE) trocado entre transmissor e espectador de uma sala",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["broadcaster", "viewer"] },
+        "sessionId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "candidate": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "sdpMid": { "type": "string", "maxLength": 64 },
+        "sdpMLineIndex": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "role", "sessionId", "candidate", "sdpMid", "sdpMLineIndex", "createdAt"]
     },
     "UserProfile": {
       "title": "UserProfile",
@@ -535,6 +552,10 @@
     "/streamingRooms/{roomId}/viewers/{viewerUid}": {
       "schema": { "$ref": "#/entities/StreamingViewer" },
       "description": "Sinalização WebRTC privada entre transmissor e cada espectador da sala"
+    },
+    "/streamingRooms/{roomId}/viewers/{viewerUid}/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/StreamingIceCandidate" },
+      "description": "Candidatos Trickle ICE privados entre transmissor e espectador"
     },
     "/userProfiles/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

@@ -241,6 +241,7 @@ export interface StreamingRoomRecord {
 
 export interface StreamingViewerRecord {
   viewerUid: string;
+  broadcasterUid: string;
   viewerName: string;
   viewerFamily: string;
   sessionId: string;

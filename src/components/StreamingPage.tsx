@@ -1,4 +1,5 @@
 import {
+  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -64,6 +65,8 @@ const RTC_CONFIG: RTCConfiguration = {
         'stun:stun.l.google.com:19302',
         'stun:stun1.l.google.com:19302',
         'stun:stun2.l.google.com:19302',
+        'stun:stun3.l.google.com:19302',
+        'stun:stun4.l.google.com:19302',
         'stun:stun.cloudflare.com:3478',
         'stun:openrelay.metered.ca:80',
       ],
@@ -83,11 +86,18 @@ const RTC_CONFIG: RTCConfiguration = {
       username: 'openrelayproject',
       credential: 'openrelayproject',
     },
+    {
+      urls: 'turns:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
   ],
 };
 
 const MAX_SDP_LENGTH = 50000;
 const MAX_AUTO_RETRIES = 2;
+const MAX_TRICKLE_CANDIDATES = 30;
+const OFFER_TIMEOUT_MS = 12000;
 
 function makeEmptyRoom(meta: StreamingRoomMeta): StreamingRoomRecord {
   return {
@@ -240,6 +250,8 @@ function formatDuration(totalSeconds: number): string {
 }
 
 function getSafeConnectionMessage(state: string): string {
+  if (state === 'waiting_offer') return 'Aguardando sinal do transmissor...';
+  if (state === 'no_offer_timeout') return 'Sem resposta do transmissor';
   if (state === 'connecting') return 'Conectando transmissão...';
   if (state === 'connected') return 'Conectado';
   if (state === 'disconnected') return 'Reconectando...';
@@ -322,8 +334,15 @@ export function StreamingPage({
   const answeredViewerIdsRef = useRef<Set<string>>(new Set());
   const broadcasterRetryCountRef = useRef<Map<string, number>>(new Map());
   const broadcasterRetryTimersRef = useRef<Map<string, number>>(new Map());
+  const broadcasterCandUnsubsRef = useRef<Map<string, () => void>>(new Map());
+  const broadcasterRemoteCandsRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const broadcasterAddedCandIdsRef = useRef<Map<string, Set<string>>>(new Map());
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
   const viewerHandledOfferRef = useRef<string>('');
+  const viewerRemoteCandsRef = useRef<RTCIceCandidateInit[]>([]);
+  const viewerAddedCandIdsRef = useRef<Set<string>>(new Set());
+  const viewerOfferTimeoutRef = useRef<number | null>(null);
+  const watchingBroadcasterUidRef = useRef<string>('');
   const audioCtxRef = useRef<AudioContext | null>(null);
   const meterRafRef = useRef<number | null>(null);
   const lastViewerCountRef = useRef<number>(0);
@@ -1015,6 +1034,12 @@ export function StreamingPage({
     }
     broadcasterRetryTimersRef.current.clear();
     broadcasterRetryCountRef.current.clear();
+    for (const unsub of broadcasterCandUnsubsRef.current.values()) {
+      unsub();
+    }
+    broadcasterCandUnsubsRef.current.clear();
+    broadcasterRemoteCandsRef.current.clear();
+    broadcasterAddedCandIdsRef.current.clear();
     broadcasterPcsRef.current.clear();
     offeredViewerIdsRef.current.clear();
     inFlightOfferUidsRef.current.clear();
@@ -1081,6 +1106,10 @@ export function StreamingPage({
   const leaveWatching = useCallback(
     async (silent = false) => {
       const rid = watchingRoomId;
+      if (viewerOfferTimeoutRef.current !== null) {
+        window.clearTimeout(viewerOfferTimeoutRef.current);
+        viewerOfferTimeoutRef.current = null;
+      }
       if (viewerPcRef.current) {
         try {
           viewerPcRef.current.close();
@@ -1090,6 +1119,9 @@ export function StreamingPage({
         viewerPcRef.current = null;
       }
       viewerHandledOfferRef.current = '';
+      viewerRemoteCandsRef.current = [];
+      viewerAddedCandIdsRef.current.clear();
+      watchingBroadcasterUidRef.current = '';
       remoteStreamRef.current = null;
       if (videoRef.current) videoRef.current.srcObject = null;
       setIsWatching(false);
@@ -1154,11 +1186,12 @@ export function StreamingPage({
   }, []);
 
   // Broadcaster signaling loop: watch viewers joining current session
+  // Query by broadcasterUid (single equality filter) so Firestore rules require zero get() calls on list.
   useEffect(() => {
     if (!isBroadcasting || !broadcastRoomId || !broadcastSessionId || !user) return;
 
     const viewersCol = collection(db, 'streamingRooms', broadcastRoomId, 'viewers');
-    const q = query(viewersCol, where('sessionId', '==', broadcastSessionId));
+    const q = query(viewersCol, where('broadcasterUid', '==', user.uid), limit(40));
 
     const unsubscribe = onSnapshot(
       q,
@@ -1168,10 +1201,12 @@ export function StreamingPage({
 
         snap.docs.forEach((docSnap) => {
           const data = docSnap.data();
+          if (String(data.sessionId ?? '') !== broadcastSessionId) return;
           const vUid = String(data.viewerUid ?? docSnap.id);
           activeIds.add(vUid);
           list.push({
             viewerUid: vUid,
+            broadcasterUid: String(data.broadcasterUid ?? user.uid),
             viewerName: String(data.viewerName ?? 'Espectador'),
             viewerFamily: String(data.viewerFamily ?? 'Durin'),
             sessionId: String(data.sessionId ?? ''),
@@ -1205,6 +1240,13 @@ export function StreamingPage({
               window.clearTimeout(pendingTimer);
               broadcasterRetryTimersRef.current.delete(peerUid);
             }
+            const candUnsub = broadcasterCandUnsubsRef.current.get(peerUid);
+            if (candUnsub) {
+              candUnsub();
+              broadcasterCandUnsubsRef.current.delete(peerUid);
+            }
+            broadcasterRemoteCandsRef.current.delete(peerUid);
+            broadcasterAddedCandIdsRef.current.delete(peerUid);
             try {
               pc.close();
             } catch {
@@ -1217,6 +1259,74 @@ export function StreamingPage({
             broadcasterRetryCountRef.current.delete(peerUid);
           }
         }
+
+        const ensureCandidateListener = (viewerUid: string) => {
+          if (broadcasterCandUnsubsRef.current.has(viewerUid)) return;
+          const candCol = collection(
+            db,
+            'streamingRooms',
+            broadcastRoomId,
+            'viewers',
+            viewerUid,
+            'candidates'
+          );
+          const candQuery = query(candCol, where('toUid', '==', user.uid), limit(100));
+          const unsub = onSnapshot(
+            candQuery,
+            (candSnap) => {
+              let seen = broadcasterAddedCandIdsRef.current.get(viewerUid);
+              if (!seen) {
+                seen = new Set<string>();
+                broadcasterAddedCandIdsRef.current.set(viewerUid, seen);
+              }
+              let queue = broadcasterRemoteCandsRef.current.get(viewerUid);
+              if (!queue) {
+                queue = [];
+                broadcasterRemoteCandsRef.current.set(viewerUid, queue);
+              }
+
+              for (const docChange of candSnap.docChanges()) {
+                if (docChange.type !== 'added') continue;
+                const d = docChange.doc;
+                if (seen.has(d.id)) continue;
+                const cData = d.data();
+                if (String(cData.sessionId ?? '') !== broadcastSessionId) continue;
+                if (String(cData.role ?? '') !== 'viewer') continue;
+                const candStr = String(cData.candidate ?? '');
+                if (!candStr) continue;
+                seen.add(d.id);
+
+                const candInit: RTCIceCandidateInit = {
+                  candidate: candStr,
+                  sdpMid: typeof cData.sdpMid === 'string' && cData.sdpMid.length > 0 ? cData.sdpMid : null,
+                  sdpMLineIndex:
+                    typeof cData.sdpMLineIndex === 'number' ? cData.sdpMLineIndex : 0,
+                };
+                const pc = broadcasterPcsRef.current.get(viewerUid);
+                if (pc && pc.remoteDescription && pc.signalingState !== 'closed') {
+                  void pc.addIceCandidate(candInit).catch(() => {});
+                } else {
+                  queue.push(candInit);
+                }
+              }
+            },
+            (err) => {
+              console.error('Erro ao ouvir candidatos ICE do espectador:', err);
+            }
+          );
+          broadcasterCandUnsubsRef.current.set(viewerUid, unsub);
+        };
+
+        const flushBroadcasterQueuedCandidates = (viewerUid: string, pc: RTCPeerConnection) => {
+          const queue = broadcasterRemoteCandsRef.current.get(viewerUid);
+          if (!queue || queue.length === 0) return;
+          const pending = [...queue];
+          queue.length = 0;
+          for (const candInit of pending) {
+            if (pc.signalingState === 'closed') break;
+            void pc.addIceCandidate(candInit).catch(() => {});
+          }
+        };
 
         const sendOfferToViewer = async (viewerUid: string, isRetry = false) => {
           const displayStream = displayStreamRef.current;
@@ -1239,6 +1349,8 @@ export function StreamingPage({
             }
             broadcasterPcsRef.current.delete(viewerUid);
           }
+          broadcasterRemoteCandsRef.current.set(viewerUid, []);
+          ensureCandidateListener(viewerUid);
 
           try {
             const pc = new RTCPeerConnection(RTC_CONFIG);
@@ -1255,6 +1367,35 @@ export function StreamingPage({
                 pc.addTrack(mTrack, outboundStream);
               }
             }
+
+            // Trickle ICE: publish every discovered candidate so late srflx/relay paths aren't lost
+            let sentCandidates = 0;
+            const candCol = collection(
+              db,
+              'streamingRooms',
+              broadcastRoomId,
+              'viewers',
+              viewerUid,
+              'candidates'
+            );
+            pc.onicecandidate = (event) => {
+              if (!event.candidate || !event.candidate.candidate) return;
+              if (sentCandidates >= MAX_TRICKLE_CANDIDATES) return;
+              if (broadcasterPcsRef.current.get(viewerUid) !== pc) return;
+              const candStr = event.candidate.candidate;
+              if (candStr.length > 1000) return;
+              sentCandidates += 1;
+              void addDoc(candCol, {
+                fromUid: user.uid,
+                toUid: viewerUid,
+                role: 'broadcaster',
+                sessionId: broadcastSessionId,
+                candidate: candStr,
+                sdpMid: (event.candidate.sdpMid ?? '').slice(0, 64),
+                sdpMLineIndex: Math.min(10, Math.max(0, event.candidate.sdpMLineIndex ?? 0)),
+                createdAt: serverTimestamp(),
+              }).catch(() => {});
+            };
 
             let failureHandled = false;
             const handlePeerFailure = () => {
@@ -1290,6 +1431,7 @@ export function StreamingPage({
                 broadcasterRetryCountRef.current.set(viewerUid, 0);
                 void applySenderQuality(pc, selectedQualityRef.current);
               } else if (pc.connectionState === 'failed') {
+                console.warn('WebRTC transmissor->espectador falhou (connectionState=failed).');
                 handlePeerFailure();
               } else if (pc.connectionState === 'closed') {
                 if (broadcasterPcsRef.current.get(viewerUid) === pc) {
@@ -1300,13 +1442,14 @@ export function StreamingPage({
 
             pc.oniceconnectionstatechange = () => {
               if (pc.iceConnectionState === 'failed') {
+                console.warn('WebRTC transmissor->espectador falhou (iceConnectionState=failed).');
                 handlePeerFailure();
               }
             };
 
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
-            await waitForIceGatheringComplete(pc, 4500);
+            await waitForIceGatheringComplete(pc, 2200);
             const sdp = pc.localDescription?.sdp ?? '';
             if (!sdp || sdp.length > MAX_SDP_LENGTH) {
               throw new Error('Falha ao preparar oferta WebRTC.');
@@ -1373,6 +1516,9 @@ export function StreamingPage({
               answeredViewerIdsRef.current.add(viewer.viewerUid);
               void pc
                 .setRemoteDescription({ type: 'answer', sdp: viewer.answerSdp })
+                .then(() => {
+                  flushBroadcasterQueuedCandidates(viewer.viewerUid, pc);
+                })
                 .catch((err) => {
                   answeredViewerIdsRef.current.delete(viewer.viewerUid);
                   console.error('Erro ao aplicar resposta WebRTC:', err);
@@ -1393,11 +1539,80 @@ export function StreamingPage({
     return unsubscribe;
   }, [isBroadcasting, broadcastRoomId, broadcastSessionId, user, flashNotice]);
 
-  // Viewer signaling loop: wait for offer and send answer
+  // Viewer signaling loop: wait for offer, send answer, and exchange Trickle ICE candidates
   useEffect(() => {
     if (!isWatching || !watchingRoomId || !watchingSessionId || !user) return;
 
     const viewerDocRef = doc(db, 'streamingRooms', watchingRoomId, 'viewers', user.uid);
+    const candCol = collection(
+      db,
+      'streamingRooms',
+      watchingRoomId,
+      'viewers',
+      user.uid,
+      'candidates'
+    );
+
+    const clearOfferTimeout = () => {
+      if (viewerOfferTimeoutRef.current !== null) {
+        window.clearTimeout(viewerOfferTimeoutRef.current);
+        viewerOfferTimeoutRef.current = null;
+      }
+    };
+
+    const startOfferTimeout = () => {
+      clearOfferTimeout();
+      viewerOfferTimeoutRef.current = window.setTimeout(() => {
+        if (!viewerHandledOfferRef.current) {
+          setViewerStatus('no_offer_timeout');
+        }
+      }, OFFER_TIMEOUT_MS);
+    };
+
+    startOfferTimeout();
+
+    const flushViewerQueuedCandidates = (pc: RTCPeerConnection) => {
+      if (viewerRemoteCandsRef.current.length === 0) return;
+      const pending = [...viewerRemoteCandsRef.current];
+      viewerRemoteCandsRef.current = [];
+      for (const candInit of pending) {
+        if (pc.signalingState === 'closed') break;
+        void pc.addIceCandidate(candInit).catch(() => {});
+      }
+    };
+
+    const unsubscribeCand = onSnapshot(
+      query(candCol, where('toUid', '==', user.uid), limit(100)),
+      (candSnap) => {
+        for (const docChange of candSnap.docChanges()) {
+          if (docChange.type !== 'added') continue;
+          const d = docChange.doc;
+          if (viewerAddedCandIdsRef.current.has(d.id)) continue;
+          const cData = d.data();
+          if (String(cData.sessionId ?? '') !== watchingSessionId) continue;
+          if (String(cData.role ?? '') !== 'broadcaster') continue;
+          const candStr = String(cData.candidate ?? '');
+          if (!candStr) continue;
+          viewerAddedCandIdsRef.current.add(d.id);
+
+          const candInit: RTCIceCandidateInit = {
+            candidate: candStr,
+            sdpMid: typeof cData.sdpMid === 'string' && cData.sdpMid.length > 0 ? cData.sdpMid : null,
+            sdpMLineIndex: typeof cData.sdpMLineIndex === 'number' ? cData.sdpMLineIndex : 0,
+          };
+          const pc = viewerPcRef.current;
+          if (pc && pc.remoteDescription && pc.signalingState !== 'closed') {
+            void pc.addIceCandidate(candInit).catch(() => {});
+          } else {
+            viewerRemoteCandsRef.current.push(candInit);
+          }
+        }
+      },
+      (err) => {
+        console.error('Erro ao ouvir candidatos ICE do transmissor:', err);
+      }
+    );
+
     const unsubscribe = onSnapshot(
       viewerDocRef,
       (snap) => {
@@ -1405,9 +1620,12 @@ export function StreamingPage({
         const data = snap.data();
         const status = String(data.status ?? 'waiting');
         const offerSdp = data.offerSdp ? String(data.offerSdp) : '';
+        const bUid = String(data.broadcasterUid ?? watchingBroadcasterUidRef.current ?? '');
+        if (bUid) watchingBroadcasterUidRef.current = bUid;
 
         if (status === 'offering' && offerSdp && viewerHandledOfferRef.current !== offerSdp) {
           viewerHandledOfferRef.current = offerSdp;
+          clearOfferTimeout();
           setViewerStatus('connecting');
           void (async () => {
             try {
@@ -1418,6 +1636,29 @@ export function StreamingPage({
               viewerPcRef.current = pc;
               const inbound = new MediaStream();
               remoteStreamRef.current = inbound;
+
+              // Trickle ICE: publish every discovered viewer candidate back to broadcaster
+              let sentCandidates = 0;
+              pc.onicecandidate = (event) => {
+                if (!event.candidate || !event.candidate.candidate) return;
+                if (sentCandidates >= MAX_TRICKLE_CANDIDATES) return;
+                if (viewerPcRef.current !== pc) return;
+                const targetBroadcasterUid = watchingBroadcasterUidRef.current;
+                if (!targetBroadcasterUid) return;
+                const candStr = event.candidate.candidate;
+                if (candStr.length > 1000) return;
+                sentCandidates += 1;
+                void addDoc(candCol, {
+                  fromUid: user.uid,
+                  toUid: targetBroadcasterUid,
+                  role: 'viewer',
+                  sessionId: watchingSessionId,
+                  candidate: candStr,
+                  sdpMid: (event.candidate.sdpMid ?? '').slice(0, 64),
+                  sdpMLineIndex: Math.min(10, Math.max(0, event.candidate.sdpMLineIndex ?? 0)),
+                  createdAt: serverTimestamp(),
+                }).catch(() => {});
+              };
 
               pc.ontrack = (event) => {
                 if (event.streams && event.streams[0]) {
@@ -1431,6 +1672,9 @@ export function StreamingPage({
 
               pc.onconnectionstatechange = () => {
                 if (viewerPcRef.current !== pc) return;
+                if (pc.connectionState === 'failed') {
+                  console.warn('WebRTC espectador falhou (connectionState=failed).');
+                }
                 setViewerStatus(pc.connectionState);
               };
 
@@ -1442,14 +1686,16 @@ export function StreamingPage({
                 ) {
                   setViewerStatus('connected');
                 } else if (pc.iceConnectionState === 'failed') {
+                  console.warn('WebRTC espectador falhou (iceConnectionState=failed).');
                   setViewerStatus('failed');
                 }
               };
 
               await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
+              flushViewerQueuedCandidates(pc);
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
-              await waitForIceGatheringComplete(pc, 4500);
+              await waitForIceGatheringComplete(pc, 2200);
               const sdp = pc.localDescription?.sdp ?? '';
               if (!sdp || sdp.length > MAX_SDP_LENGTH) {
                 throw new Error('Falha ao gerar resposta WebRTC.');
@@ -1472,16 +1718,25 @@ export function StreamingPage({
       },
       (err) => {
         console.error('Erro ao acompanhar sinalização da sala:', err);
+        clearOfferTimeout();
         setViewerStatus('failed');
       }
     );
 
-    return unsubscribe;
+    return () => {
+      clearOfferTimeout();
+      unsubscribeCand();
+      unsubscribe();
+    };
   }, [isWatching, watchingRoomId, watchingSessionId, user, attachVideoStream, flashNotice]);
 
   const handleRetryWatch = useCallback(async () => {
     if (!isWatching || !watchingRoomId || !user) return;
     audioEngine.playSfx('click');
+    if (viewerOfferTimeoutRef.current !== null) {
+      window.clearTimeout(viewerOfferTimeoutRef.current);
+      viewerOfferTimeoutRef.current = null;
+    }
     if (viewerPcRef.current) {
       try {
         viewerPcRef.current.close();
@@ -1491,8 +1746,14 @@ export function StreamingPage({
       viewerPcRef.current = null;
     }
     viewerHandledOfferRef.current = '';
-    setViewerStatus('connecting');
+    viewerRemoteCandsRef.current = [];
+    setViewerStatus('waiting_offer');
     setNotice(null);
+    viewerOfferTimeoutRef.current = window.setTimeout(() => {
+      if (!viewerHandledOfferRef.current) {
+        setViewerStatus('no_offer_timeout');
+      }
+    }, OFFER_TIMEOUT_MS);
     try {
       await updateDoc(doc(db, 'streamingRooms', watchingRoomId, 'viewers', user.uid), {
         status: 'waiting',
@@ -1500,6 +1761,10 @@ export function StreamingPage({
       });
     } catch (err) {
       console.error('Erro ao solicitar reconexão:', err);
+      if (viewerOfferTimeoutRef.current !== null) {
+        window.clearTimeout(viewerOfferTimeoutRef.current);
+        viewerOfferTimeoutRef.current = null;
+      }
       setViewerStatus('failed');
       flashNotice('err', 'Não foi possível solicitar reconexão. Tente sair e assistir novamente.');
     }
@@ -1718,6 +1983,7 @@ export function StreamingPage({
 
       await setDoc(viewerRef, {
         viewerUid: user.uid,
+        broadcasterUid: room.broadcasterUid,
         viewerName: displayName,
         viewerFamily: family,
         sessionId: room.sessionId,
@@ -1727,11 +1993,14 @@ export function StreamingPage({
         updatedAt: serverTimestamp(),
       });
 
+      watchingBroadcasterUidRef.current = room.broadcasterUid;
+      viewerRemoteCandsRef.current = [];
+      viewerAddedCandIdsRef.current.clear();
       setSelectedRoomId(roomId);
       setIsWatching(true);
       setWatchingRoomId(roomId);
       setWatchingSessionId(room.sessionId);
-      setViewerStatus('connecting');
+      setViewerStatus('waiting_offer');
       setAutoplayBlocked(false);
       syncMyRoomPresence(roomId, 'viewer');
       const watchMeta = STREAMING_ROOMS.find((r) => r.id === roomId) ?? STREAMING_ROOMS[0];
@@ -2731,11 +3000,11 @@ export function StreamingPage({
               {/* Viewer connecting overlay */}
               {isViewerOfSelected && viewerStatus !== 'connected' && (
                 <div className="absolute top-4 left-4 z-10 px-3 py-1.5 bg-[#090807]/90 border border-[#c9a14a]/35 text-xs text-[#e6c678] flex items-center gap-2.5">
-                  {viewerStatus === 'connecting' && (
+                  {(viewerStatus === 'connecting' || viewerStatus === 'waiting_offer') && (
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   )}
                   <span>{getSafeConnectionMessage(viewerStatus)}</span>
-                  {viewerStatus === 'failed' && (
+                  {(viewerStatus === 'failed' || viewerStatus === 'no_offer_timeout') && (
                     <button
                       type="button"
                       onClick={() => void handleRetryWatch()}
