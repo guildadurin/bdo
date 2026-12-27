@@ -361,6 +361,85 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["viewerUid", "viewerName", "viewerFamily", "sessionId", "preferredQuality", "status", "joinedAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil comunitário editável do usuário com foto de perfil comprimida",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "familyName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "avatarDataUrl": { "type": "string", "maxLength": 160000 },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "familyName", "isPublic", "updatedAt"]
+    },
+    "AuditoriumMessage": {
+      "title": "AuditoriumMessage",
+      "description": "Mensagem de texto ou imagem no Auditório da página Streaming (expiração automática em 7 dias)",
+      "type": "object",
+      "properties": {
+        "room": { "type": "string", "enum": ["auditorio"] },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorFamily": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "text": { "type": "string", "maxLength": 1000 },
+        "mediaId": { "type": "string", "maxLength": 128 },
+        "mediaWidth": { "type": "integer" },
+        "mediaHeight": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["room", "authorUid", "authorName", "authorFamily", "text", "createdAt"]
+    },
+    "AuditoriumMedia": {
+      "title": "AuditoriumMedia",
+      "description": "Imagem otimizada anexada a uma mensagem do Auditório (expiração automática em 7 dias)",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dataUrl": { "type": "string", "maxLength": 450000 },
+        "mimeType": { "type": "string", "enum": ["image/webp", "image/jpeg", "image/png"] },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "sizeBytes": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "dataUrl", "mimeType", "width", "height", "sizeBytes", "createdAt"]
+    },
+    "AuditoriumVoice": {
+      "title": "AuditoriumVoice",
+      "description": "Presença e estado de áudio de um membro conectado ao Auditório",
+      "type": "object",
+      "properties": {
+        "participantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "room": { "type": "string", "enum": ["auditorio"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "familyName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "muted": { "type": "boolean" },
+        "deafened": { "type": "boolean" },
+        "sessionId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUid", "room", "displayName", "familyName", "muted", "deafened", "sessionId", "joinedAt", "updatedAt"]
+    },
+    "AuditoriumSignal": {
+      "title": "AuditoriumSignal",
+      "description": "Sinalização WebRTC de áudio par-a-par no Auditório",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["offer", "answer"] },
+        "sdp": { "type": "string", "minLength": 1, "maxLength": 20000 },
+        "sessionId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "type", "sdp", "sessionId", "updatedAt"]
     }
   },
   "firestore": {
@@ -427,6 +506,26 @@
     "/streamingRooms/{roomId}/viewers/{viewerUid}": {
       "schema": { "$ref": "#/entities/StreamingViewer" },
       "description": "Sinalização WebRTC privada entre transmissor e cada espectador da sala"
+    },
+    "/userProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfis comunitários com foto de perfil de cada usuário"
+    },
+    "/auditoriumMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/AuditoriumMessage" },
+      "description": "Mensagens em tempo real (texto e referência a imagens) do Auditório"
+    },
+    "/auditoriumMedia/{mediaId}": {
+      "schema": { "$ref": "#/entities/AuditoriumMedia" },
+      "description": "Imagens otimizadas enviadas nas conversas do Auditório"
+    },
+    "/auditoriumVoice/{participantUid}": {
+      "schema": { "$ref": "#/entities/AuditoriumVoice" },
+      "description": "Lista de presença e estado de microfone no áudio do Auditório"
+    },
+    "/auditoriumSignals/{signalId}": {
+      "schema": { "$ref": "#/entities/AuditoriumSignal" },
+      "description": "Sinalização WebRTC par-a-par privada entre participantes do Auditório"
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },

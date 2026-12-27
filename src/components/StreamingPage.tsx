@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -11,6 +12,8 @@ import {
 } from 'firebase/firestore';
 import {
   AlertCircle,
+  Camera,
+  Headphones,
   Loader2,
   Lock,
   Maximize2,
@@ -35,13 +38,17 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   STREAM_QUALITY_OPTIONS,
   STREAMING_ROOMS,
+  type AuditoriumVoiceRecord,
   type GuildPage,
   type StreamQuality,
+  type StreamingChannelSelection,
   type StreamingRoomId,
   type StreamingRoomMeta,
   type StreamingRoomRecord,
   type StreamingViewerRecord,
+  type UserProfileRecord,
 } from '../lib/guildData';
+import { AuditoriumRoom, AvatarCircle, UserProfileModal } from './AuditoriumRoom';
 import { OrnateFrame } from './OrnateFrame';
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -185,11 +192,17 @@ export function StreamingPage({
   const [hasApprovedDoc, setHasApprovedDoc] = useState(false);
 
   const [selectedRoomId, setSelectedRoomId] = useState<StreamingRoomId>('sala-1');
+  const [selectedChannel, setSelectedChannel] = useState<StreamingChannelSelection>('sala-1');
   const [rooms, setRooms] = useState<Record<StreamingRoomId, StreamingRoomRecord>>({
     'sala-1': makeEmptyRoom(STREAMING_ROOMS[0]),
     'sala-2': makeEmptyRoom(STREAMING_ROOMS[1]),
     'sala-3': makeEmptyRoom(STREAMING_ROOMS[2]),
   });
+
+  // User profiles (for profile photos) & Auditorium voice presence
+  const [profiles, setProfiles] = useState<Record<string, UserProfileRecord>>({});
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [auditoriumVoice, setAuditoriumVoice] = useState<AuditoriumVoiceRecord[]>([]);
 
   // Setup options before/during broadcast
   const [selectedQuality, setSelectedQuality] = useState<StreamQuality>('auto');
@@ -298,6 +311,114 @@ export function StreamingPage({
 
     return unsubscribe;
   }, [authReady, user, isAdmin]);
+
+  // Subscribe to user profiles (own profile always for signed-in users; all public profiles for approved/admin)
+  useEffect(() => {
+    if (!authReady || !user) {
+      setProfiles({});
+      return;
+    }
+
+    if (!canUseRooms) {
+      const unsubscribe = onSnapshot(
+        doc(db, 'userProfiles', user.uid),
+        (snap) => {
+          if (!snap.exists()) {
+            setProfiles({});
+            return;
+          }
+          const data = snap.data();
+          setProfiles({
+            [user.uid]: {
+              userId: String(data.userId ?? user.uid),
+              displayName: String(data.displayName ?? user.displayName ?? ''),
+              familyName: String(data.familyName ?? familyName ?? ''),
+              avatarDataUrl: data.avatarDataUrl ? String(data.avatarDataUrl) : '',
+              isPublic: Boolean(data.isPublic),
+              updatedAt:
+                data.updatedAt && typeof data.updatedAt.toDate === 'function'
+                  ? data.updatedAt.toDate()
+                  : null,
+            },
+          });
+        },
+        () => {}
+      );
+      return unsubscribe;
+    }
+
+    const q = query(
+      collection(db, 'userProfiles'),
+      where('isPublic', '==', true),
+      limit(60)
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const next: Record<string, UserProfileRecord> = {};
+        for (const d of snap.docs) {
+          const data = d.data();
+          const uid = String(data.userId ?? d.id);
+          next[uid] = {
+            userId: uid,
+            displayName: String(data.displayName ?? ''),
+            familyName: String(data.familyName ?? ''),
+            avatarDataUrl: data.avatarDataUrl ? String(data.avatarDataUrl) : '',
+            isPublic: Boolean(data.isPublic),
+            updatedAt:
+              data.updatedAt && typeof data.updatedAt.toDate === 'function'
+                ? data.updatedAt.toDate()
+                : null,
+          };
+        }
+        setProfiles(next);
+      },
+      () => {}
+    );
+    return unsubscribe;
+  }, [authReady, user, canUseRooms, familyName]);
+
+  // Subscribe to Auditorium voice participants only when authorized
+  useEffect(() => {
+    if (!canUseRooms) {
+      setAuditoriumVoice([]);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'auditoriumVoice'),
+      where('room', '==', 'auditorio'),
+      limit(40)
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const list: AuditoriumVoiceRecord[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            participantUid: String(data.participantUid ?? d.id),
+            room: 'auditorio',
+            displayName: String(data.displayName ?? 'Membro'),
+            familyName: String(data.familyName ?? ''),
+            muted: Boolean(data.muted),
+            deafened: Boolean(data.deafened),
+            sessionId: String(data.sessionId ?? ''),
+            joinedAt:
+              data.joinedAt && typeof data.joinedAt.toDate === 'function'
+                ? data.joinedAt.toDate()
+                : null,
+            updatedAt:
+              data.updatedAt && typeof data.updatedAt.toDate === 'function'
+                ? data.updatedAt.toDate()
+                : null,
+          };
+        });
+        setAuditoriumVoice(list);
+      },
+      () => {}
+    );
+    return unsubscribe;
+  }, [canUseRooms]);
 
   // Subscribe to streaming rooms only when authorized (approved candidate or admin)
   useEffect(() => {
@@ -1228,11 +1349,23 @@ export function StreamingPage({
   };
 
   const handleSelectRoom = (roomId: StreamingRoomId) => {
-    if (roomId === selectedRoomId) return;
+    if (selectedChannel === roomId && roomId === selectedRoomId) return;
     audioEngine.playSfx('nav');
     setSelectedRoomId(roomId);
+    setSelectedChannel(roomId);
     setNotice(null);
   };
+
+  const handleSelectAuditorium = () => {
+    if (selectedChannel === 'auditorio') return;
+    audioEngine.playSfx('nav');
+    setSelectedChannel('auditorio');
+    setNotice(null);
+  };
+
+  const myProfile = user ? profiles[user.uid] ?? null : null;
+  const myAvatarSrc = myProfile?.avatarDataUrl || user?.photoURL || undefined;
+  const myLabel = myProfile?.familyName || familyName || user?.displayName || 'Membro';
 
   const activeQuality = isBroadcasterOfSelected
     ? selectedQuality
@@ -1250,13 +1383,13 @@ export function StreamingPage({
       <div className="mb-8 flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <p className="text-xs tracking-[0.2em] text-[#c9a14a] mb-2">
-            Transmissão de Tela em Tempo Real
+            Transmissão de Tela, Áudio e Comunidade
           </p>
           <h1 className="font-display text-3xl md:text-5xl font-semibold text-[#f2ece1] mb-2.5 text-balance">
             Streaming da Guilda
           </h1>
           <p className="text-sm md:text-base text-[#bfb5a5] max-w-2xl">
-            Três salas dedicadas para compartilhar tela com áudio e ajuste de qualidade entre automático, 720p e 1080p. Acesso exclusivo para membros com candidatura aprovada.
+            Três salas de transmissão de tela com áudio e qualidade ajustável (automático, 720p e 1080p) e o Auditório para conversas por áudio, imagens e texto. Acesso exclusivo para membros com candidatura aprovada.
           </p>
         </div>
 
@@ -1293,17 +1426,17 @@ export function StreamingPage({
           <aside className="border-b lg:border-b-0 lg:border-r border-[#c9a14a]/20 bg-[#0d0b09] flex flex-col">
             <div className="px-4 py-3.5 border-b border-[#c9a14a]/16 flex items-center justify-between gap-2">
               <span className="font-display text-sm font-semibold tracking-[0.08em] text-[#f2ece1]">
-                Salas de Transmissão
+                Salas da Guilda
               </span>
               <span className="text-xs text-[#9c9282] tabular-nums">
-                3 salas
+                4 salas
               </span>
             </div>
 
             <div className="p-3 space-y-2">
               {STREAMING_ROOMS.map((meta) => {
                 const room = rooms[meta.id];
-                const isSelected = selectedRoomId === meta.id;
+                const isSelected = selectedChannel === meta.id;
                 const isMyBroadcast = isBroadcasting && broadcastRoomId === meta.id;
                 const isMyWatch = isWatching && watchingRoomId === meta.id;
 
@@ -1384,10 +1517,74 @@ export function StreamingPage({
                   </button>
                 );
               })}
+
+              {/* Fourth room: Auditório (Audio, Images & Text) */}
+              <div className="pt-2 mt-2 border-t border-[#c9a14a]/16">
+                <p className="px-1 pb-2 text-[11px] tracking-[0.14em] text-[#9c9282]">
+                  Sala de Convívio
+                </p>
+                <button
+                  type="button"
+                  onClick={handleSelectAuditorium}
+                  className={`w-full text-left p-3 border transition-colors cursor-pointer ${
+                    selectedChannel === 'auditorio'
+                      ? 'bg-[#19140e] border-[#c9a14a]/55'
+                      : 'bg-[#110f0c] border-[#c9a14a]/12 hover:border-[#c9a14a]/35'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Headphones
+                        className={`w-4 h-4 shrink-0 ${
+                          selectedChannel === 'auditorio' || auditoriumVoice.length > 0
+                            ? 'text-[#e6c678]'
+                            : 'text-[#8f8574]'
+                        }`}
+                      />
+                      <span className="font-medium text-sm text-[#f2ece1] truncate">
+                        Auditório
+                      </span>
+                    </div>
+
+                    {!canUseRooms ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#9c9282] whitespace-nowrap shrink-0">
+                        <Lock className="w-3 h-3 text-[#c9a14a]" />
+                        Restrito
+                      </span>
+                    ) : auditoriumVoice.length > 0 ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#e6c678] whitespace-nowrap shrink-0 tabular-nums">
+                        <Users className="w-3 h-3" />
+                        {auditoriumVoice.length}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-[#7e7566] whitespace-nowrap shrink-0">
+                        Livre
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-[#9c9282] truncate mb-2">
+                    Áudio, imagens e texto
+                  </p>
+
+                  <div className="flex items-center gap-2 text-[11px] text-[#7e7566] tabular-nums">
+                    {!canUseRooms ? (
+                      <span>Somente aprovados</span>
+                    ) : auditoriumVoice.length > 0 ? (
+                      <span className="text-[#e6c678]">
+                        {auditoriumVoice.length}{' '}
+                        {auditoriumVoice.length === 1 ? 'membro em voz' : 'membros em voz'}
+                      </span>
+                    ) : (
+                      <span>Conversa aberta da guilda</span>
+                    )}
+                  </div>
+                </button>
+              </div>
             </div>
 
             {/* Room Activity / Viewers (shown to broadcaster) */}
-            {isBroadcasterOfSelected && (
+            {selectedChannel !== 'auditorio' && isBroadcasterOfSelected && (
               <div className="px-4 py-3 border-t border-[#c9a14a]/16 flex-1 min-h-0 overflow-y-auto">
                 <div className="flex items-center justify-between text-xs text-[#a69c8c] mb-2">
                   <span>Espectadores na sala</span>
@@ -1415,30 +1612,128 @@ export function StreamingPage({
               </div>
             )}
 
-            {/* Quick Info Footer in Rail */}
-            <div className="mt-auto p-4 border-t border-[#c9a14a]/16 space-y-2 bg-[#0a0907]">
-              <div className="flex items-center gap-2 text-xs text-[#e6c678]">
-                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span>Opções de qualidade</span>
+            {/* Quick Info & User Profile Footer in Rail */}
+            <div className="mt-auto p-4 border-t border-[#c9a14a]/16 space-y-3 bg-[#0a0907]">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 text-xs text-[#e6c678]">
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                  <span>Opções de qualidade</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[#9c9282]">
+                  Automático adapta à rede · 720p HD (30 fps) · 1080p Alta Qualidade (60 fps).
+                </p>
               </div>
-              <p className="text-[11px] leading-relaxed text-[#9c9282]">
-                Automático adapta à rede · 720p HD (30 fps) · 1080p Alta Qualidade (60 fps).
-              </p>
+
               {user && (
-                <div className="pt-2 border-t border-[#c9a14a]/12 flex items-center justify-between gap-2 text-[11px] text-[#bfb5a5]">
-                  <span className="truncate">
-                    {familyName || user.displayName || 'Membro'}
-                  </span>
-                  <span className="text-[#8f8574] whitespace-nowrap shrink-0">
-                    {isBroadcasting ? 'No ar' : isWatching ? 'Assistindo' : 'Conectado'}
-                  </span>
+                <div className="pt-3 border-t border-[#c9a14a]/16 flex items-center justify-between gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      audioEngine.playSfx('click');
+                      setProfileModalOpen(true);
+                    }}
+                    title="Alterar foto e dados do perfil"
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left group cursor-pointer"
+                  >
+                    <AvatarCircle
+                      src={myAvatarSrc}
+                      name={myLabel}
+                      size="sm"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-[#f2ece1] truncate group-hover:text-[#e6c678] transition-colors">
+                        {myLabel}
+                      </p>
+                      <p className="text-[11px] text-[#8f8574] truncate">
+                        {isBroadcasting ? 'Transmitindo' : isWatching ? 'Assistindo' : 'Editar foto'}
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      audioEngine.playSfx('click');
+                      setProfileModalOpen(true);
+                    }}
+                    aria-label="Alterar foto de perfil"
+                    title="Alterar foto de perfil"
+                    className="w-8 h-8 shrink-0 border border-[#c9a14a]/25 bg-[#120f0b] text-[#cfc6b6] hover:text-[#e6c678] hover:border-[#c9a14a]/60 flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
             </div>
           </aside>
 
-          {/* Main Video Stage + Controls */}
+          {/* Main Stage: Auditório OR Video Streaming Room */}
           <div className="flex flex-col bg-[#090807] min-w-0">
+            {selectedChannel === 'auditorio' ? (
+              canUseRooms ? (
+                <AuditoriumRoom
+                  profiles={profiles}
+                  voiceParticipants={auditoriumVoice}
+                  onOpenProfileModal={() => setProfileModalOpen(true)}
+                  onNotice={flashNotice}
+                />
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center px-6 py-16 text-center space-y-5">
+                  <div className="w-14 h-14 border border-[#c9a14a]/35 bg-[#120f0b] flex items-center justify-center">
+                    <Lock className="w-7 h-7 text-[#e6c678]" />
+                  </div>
+                  {!user ? (
+                    <>
+                      <div className="space-y-2 max-w-lg">
+                        <p className="font-display text-2xl font-semibold text-[#f2ece1]">
+                          Auditório restrito a membros aprovados
+                        </p>
+                        <p className="text-sm text-[#a69c8c]">
+                          Entre com sua conta Google aprovada para conversar por áudio, imagens e texto no Auditório da Guilda Durin.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={signingIn}
+                        onClick={() => void signInWithGoogle()}
+                        className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+                        Entrar com Google
+                      </button>
+                    </>
+                  ) : checkingApproval ? (
+                    <div className="flex items-center justify-center gap-2.5 text-sm text-[#bfb5a5]">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#c9a14a]" />
+                      <span>Verificando sua aprovação...</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-2 max-w-lg">
+                        <p className="font-display text-2xl font-semibold text-[#f2ece1]">
+                          Candidatura ainda não aprovada
+                        </p>
+                        <p className="text-sm text-[#a69c8c]">
+                          Somente membros com a candidatura aprovada pelo administrador podem acessar o Auditório. Você já pode configurar sua foto de perfil na barra ao lado.
+                        </p>
+                      </div>
+                      {onNavigate && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            audioEngine.playSfx('nav');
+                            onNavigate('recrutamento');
+                          }}
+                          className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer"
+                        >
+                          Ir para Recrutamento
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )
+            ) : (
+              <>
             {/* Stage Top Header */}
             <div className="px-4 md:px-6 py-3.5 border-b border-[#c9a14a]/18 bg-[#100e0b] flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
@@ -1954,6 +2249,8 @@ export function StreamingPage({
                 )}
               </div>
             </div>
+              </>
+            )}
           </div>
         </div>
       </OrnateFrame>
@@ -1974,6 +2271,17 @@ export function StreamingPage({
           </div>
         ))}
       </div>
+
+      {/* User Profile Photo Modal (accessible to any signed-in user) */}
+      <UserProfileModal
+        open={profileModalOpen}
+        onClose={() => setProfileModalOpen(false)}
+        profile={myProfile}
+        onSaved={(saved) => {
+          setProfiles((prev) => ({ ...prev, [saved.userId]: saved }));
+          flashNotice('ok', 'Foto e dados do perfil atualizados.');
+        }}
+      />
     </section>
   );
 }

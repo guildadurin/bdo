@@ -127,6 +127,43 @@ export const STREAMING_ROOMS: StreamingRoomMeta[] = [
   },
 ];
 
+export type StreamingChannelSelection = StreamingRoomId | 'auditorio';
+
+export interface UserProfileRecord {
+  userId: string;
+  displayName: string;
+  familyName: string;
+  avatarDataUrl?: string;
+  isPublic: boolean;
+  updatedAt?: Date | null;
+}
+
+export interface AuditoriumMessageRecord {
+  id: string;
+  room: 'auditorio';
+  authorUid: string;
+  authorName: string;
+  authorFamily: string;
+  text: string;
+  mediaId?: string;
+  mediaWidth?: number;
+  mediaHeight?: number;
+  createdAt?: Date | null;
+  expiresAt?: Date | null;
+}
+
+export interface AuditoriumVoiceRecord {
+  participantUid: string;
+  room: 'auditorio';
+  displayName: string;
+  familyName: string;
+  muted: boolean;
+  deafened: boolean;
+  sessionId: string;
+  joinedAt?: Date | null;
+  updatedAt?: Date | null;
+}
+
 export const STREAM_QUALITY_OPTIONS: {
   id: StreamQuality;
   label: string;
