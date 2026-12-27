@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   query,
@@ -465,50 +466,93 @@ export function StreamingPage({
     return unsubscribe;
   }, [canUseRooms]);
 
+  // Refs for presence & AFK cleanup without stale closures or race conditions
+  const hasMyRoomPresenceRef = useRef(false);
+  const presenceLoadedRef = useRef(false);
+  const presencePendingOpsRef = useRef(0);
+  const presenceQueueRef = useRef<Promise<void>>(Promise.resolve());
+
   // Subscribe to Sala 1, Sala 2, and Sala 3 participant presence only when authorized
+  // Using one equality query per room guarantees static Firestore rules compatibility.
   useEffect(() => {
-    if (!canUseRooms) {
+    if (!canUseRooms || !user) {
       setRoomPresence([]);
+      hasMyRoomPresenceRef.current = false;
+      presenceLoadedRef.current = false;
       return;
     }
 
-    const q = query(
-      collection(db, 'streamingRoomPresence'),
-      where('roomId', 'in', ['sala-1', 'sala-2', 'sala-3']),
-      limit(60)
-    );
-    const unsubscribe = onSnapshot(
-      q,
-      (snap) => {
-        const list: StreamingRoomPresenceRecord[] = snap.docs.map((d) => {
-          const data = d.data();
-          const rawRoom = String(data.roomId ?? 'sala-1');
-          const roomId: StreamingRoomId =
-            rawRoom === 'sala-2' || rawRoom === 'sala-3' ? rawRoom : 'sala-1';
-          const role: 'broadcaster' | 'viewer' =
-            data.role === 'broadcaster' ? 'broadcaster' : 'viewer';
-          return {
-            participantUid: String(data.participantUid ?? d.id),
-            roomId,
-            role,
-            displayName: String(data.displayName ?? 'Membro'),
-            familyName: String(data.familyName ?? ''),
-            joinedAt:
-              data.joinedAt && typeof data.joinedAt.toDate === 'function'
-                ? data.joinedAt.toDate()
-                : null,
-            updatedAt:
-              data.updatedAt && typeof data.updatedAt.toDate === 'function'
-                ? data.updatedAt.toDate()
-                : null,
-          };
-        });
-        setRoomPresence(list);
-      },
-      () => {}
-    );
-    return unsubscribe;
-  }, [canUseRooms]);
+    const docsByRoom: Record<StreamingRoomId, StreamingRoomPresenceRecord[]> = {
+      'sala-1': [],
+      'sala-2': [],
+      'sala-3': [],
+    };
+    const loadedRooms = new Set<StreamingRoomId>();
+    const currentUid = user.uid;
+
+    const unsubscribes = STREAMING_ROOMS.map((meta) => {
+      const q = query(
+        collection(db, 'streamingRoomPresence'),
+        where('roomId', '==', meta.id),
+        limit(25)
+      );
+      return onSnapshot(
+        q,
+        (snap) => {
+          docsByRoom[meta.id] = snap.docs.map((d) => {
+            const data = d.data();
+            const role: 'broadcaster' | 'viewer' =
+              data.role === 'broadcaster' ? 'broadcaster' : 'viewer';
+            return {
+              participantUid: String(data.participantUid ?? d.id),
+              roomId: meta.id,
+              role,
+              displayName: String(data.displayName ?? 'Membro'),
+              familyName: String(data.familyName ?? ''),
+              joinedAt:
+                data.joinedAt && typeof data.joinedAt.toDate === 'function'
+                  ? data.joinedAt.toDate()
+                  : null,
+              updatedAt:
+                data.updatedAt && typeof data.updatedAt.toDate === 'function'
+                  ? data.updatedAt.toDate()
+                  : null,
+            };
+          });
+          loadedRooms.add(meta.id);
+          const merged = [
+            ...docsByRoom['sala-1'],
+            ...docsByRoom['sala-2'],
+            ...docsByRoom['sala-3'],
+          ];
+          setRoomPresence(merged);
+
+          if (loadedRooms.size === STREAMING_ROOMS.length) {
+            presenceLoadedRef.current = true;
+            if (presencePendingOpsRef.current === 0) {
+              hasMyRoomPresenceRef.current = merged.some(
+                (p) => p.participantUid === currentUid
+              );
+            }
+          } else if (
+            presencePendingOpsRef.current === 0 &&
+            merged.some((p) => p.participantUid === currentUid)
+          ) {
+            hasMyRoomPresenceRef.current = true;
+          }
+        },
+        (err) => {
+          console.error(`Erro ao ouvir presença da ${meta.label}:`, err);
+        }
+      );
+    });
+
+    return () => {
+      for (const unsub of unsubscribes) {
+        unsub();
+      }
+    };
+  }, [canUseRooms, user]);
 
   const isMeAfk = useMemo(
     () => Boolean(user && afkParticipants.some((p) => p.participantUid === user.uid)),
@@ -571,14 +615,11 @@ export function StreamingPage({
     return grouped;
   }, [roomPresence, rooms]);
 
-  // Refs for presence & AFK cleanup without stale closures or race conditions
+  // Additional refs for AFK cleanup & current channel without stale closures
   const isMeAfkRef = useRef(isMeAfk);
   isMeAfkRef.current = isMeAfk;
-  const hasMyRoomPresenceRef = useRef(false);
-  hasMyRoomPresenceRef.current = Boolean(myRoomPresence);
   const profilesRef = useRef(profiles);
   profilesRef.current = profiles;
-  const presenceQueueRef = useRef<Promise<void>>(Promise.resolve());
   const selectedChannelRef = useRef<StreamingChannelSelection>(selectedChannel);
   selectedChannelRef.current = selectedChannel;
 
@@ -624,30 +665,68 @@ export function StreamingPage({
         .slice(0, 40) || 'Membro';
 
       const docRef = doc(db, 'streamingRoomPresence', user.uid);
+      const createPayload = {
+        participantUid: user.uid,
+        roomId,
+        role,
+        displayName,
+        familyName: resolvedFamily,
+        joinedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      const updatePayload = {
+        roomId,
+        role,
+        displayName,
+        familyName: resolvedFamily,
+        updatedAt: serverTimestamp(),
+      };
+
+      presencePendingOpsRef.current += 1;
       const run = async () => {
         try {
           if (hasMyRoomPresenceRef.current) {
-            await updateDoc(docRef, {
-              roomId,
-              role,
-              displayName,
-              familyName: resolvedFamily,
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            await setDoc(docRef, {
-              participantUid: user.uid,
-              roomId,
-              role,
-              displayName,
-              familyName: resolvedFamily,
-              joinedAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            try {
+              await updateDoc(docRef, updatePayload);
+              return;
+            } catch (err) {
+              const code = (err as { code?: string })?.code ?? '';
+              if (code !== 'not-found') throw err;
+              hasMyRoomPresenceRef.current = false;
+            }
+          }
+
+          // Always confirm existence on the server before creating when snapshots
+          // haven't all loaded (prevents calling setDoc with a new joinedAt on an existing doc).
+          if (!presenceLoadedRef.current) {
+            const snap = await getDoc(docRef);
+            if (snap.exists()) {
+              hasMyRoomPresenceRef.current = true;
+              await updateDoc(docRef, updatePayload);
+              return;
+            }
+          }
+
+          try {
+            await setDoc(docRef, createPayload);
             hasMyRoomPresenceRef.current = true;
+          } catch (err) {
+            const code = (err as { code?: string })?.code ?? '';
+            if (code !== 'permission-denied') throw err;
+            // A concurrent tab or prior session may already have created the doc;
+            // check once and switch to updateDoc (which preserves joinedAt).
+            const snap = await getDoc(docRef);
+            if (snap.exists()) {
+              hasMyRoomPresenceRef.current = true;
+              await updateDoc(docRef, updatePayload);
+              return;
+            }
+            throw err;
           }
         } catch (err) {
           console.error('Erro ao atualizar presença na sala de transmissão:', err);
+        } finally {
+          presencePendingOpsRef.current = Math.max(0, presencePendingOpsRef.current - 1);
         }
       };
 
@@ -658,14 +737,17 @@ export function StreamingPage({
 
   const leaveMyRoomPresence = useCallback(() => {
     if (!user) return;
-    if (!hasMyRoomPresenceRef.current) return;
     const docRef = doc(db, 'streamingRoomPresence', user.uid);
+    presencePendingOpsRef.current += 1;
     const run = async () => {
       try {
+        if (!hasMyRoomPresenceRef.current) return;
         await deleteDoc(docRef);
         hasMyRoomPresenceRef.current = false;
       } catch (err) {
         console.error('Erro ao sair da presença da sala de transmissão:', err);
+      } finally {
+        presencePendingOpsRef.current = Math.max(0, presencePendingOpsRef.current - 1);
       }
     };
     presenceQueueRef.current = presenceQueueRef.current.then(run, run);

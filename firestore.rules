@@ -1695,7 +1695,7 @@ service cloud.firestore {
       allow get: if isValidId(participantUid) &&
         isVerifiedUser() &&
         (isAdmin() || isApprovedUser()) &&
-        existing().roomId in ['sala-1', 'sala-2', 'sala-3'];
+        (resource == null || participantUid == request.auth.uid || existing().roomId in ['sala-1', 'sala-2', 'sala-3']);
       allow list: if isVerifiedUser() &&
         (isAdmin() || isApprovedUser()) &&
         resource.data.roomId in ['sala-1', 'sala-2', 'sala-3'];
