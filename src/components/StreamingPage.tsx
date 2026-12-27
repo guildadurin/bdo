@@ -1406,17 +1406,60 @@ export function StreamingPage({
     setNotice(null);
   };
 
-  const handleSelectAfk = () => {
-    if (selectedChannel === 'afk') return;
-    audioEngine.playSfx('nav');
-    setSelectedChannel('afk');
-    setNotice(null);
-  };
-
   const isMeAfk = useMemo(
     () => Boolean(user && afkParticipants.some((p) => p.participantUid === user.uid)),
     [user, afkParticipants]
   );
+
+  const enteringAfkRef = useRef(false);
+
+  const handleSelectAfk = () => {
+    const alreadyOnAfk = selectedChannel === 'afk';
+    if (!alreadyOnAfk) {
+      audioEngine.playSfx('nav');
+      setSelectedChannel('afk');
+      setNotice(null);
+    }
+
+    if (!canUseRooms || !user || isMeAfk || enteringAfkRef.current) {
+      return;
+    }
+
+    const currentProfile = profiles[user.uid];
+    const displayName = (
+      currentProfile?.displayName ||
+      user.displayName ||
+      familyName ||
+      'Membro'
+    ).slice(0, 60);
+    const resolvedFamily = (
+      currentProfile?.familyName ||
+      familyName ||
+      user.displayName ||
+      'Membro'
+    ).slice(0, 40);
+
+    enteringAfkRef.current = true;
+    void setDoc(doc(db, 'afkPresence', user.uid), {
+      participantUid: user.uid,
+      room: 'afk',
+      displayName,
+      familyName: resolvedFamily,
+      joinedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+      .then(() => {
+        audioEngine.playSfx('confirm');
+        flashNotice('ok', 'Você entrou automaticamente na sala Jogador AFK.');
+      })
+      .catch((err) => {
+        console.error('Erro ao entrar automaticamente na sala Jogador AFK:', err);
+        flashNotice('err', 'Não foi possível entrar na sala Jogador AFK.');
+      })
+      .finally(() => {
+        enteringAfkRef.current = false;
+      });
+  };
 
   const myProfile = user ? profiles[user.uid] ?? null : null;
   const myAvatarSrc = myProfile?.avatarDataUrl || user?.photoURL || undefined;
