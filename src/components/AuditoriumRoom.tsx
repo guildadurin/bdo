@@ -488,11 +488,13 @@ interface PendingImage {
 export function AuditoriumRoom({
   profiles,
   voiceParticipants,
+  isMeAfk = false,
   onOpenProfileModal,
   onNotice,
 }: {
   profiles: Record<string, UserProfileRecord>;
   voiceParticipants: AuditoriumVoiceRecord[];
+  isMeAfk?: boolean;
   onOpenProfileModal: () => void;
   onNotice?: (type: 'ok' | 'err', text: string) => void;
 }) {
@@ -958,6 +960,15 @@ export function AuditoriumRoom({
 
       setInVoice(true);
       audioEngine.playSfx('confirm');
+
+      if (isMeAfk) {
+        try {
+          await deleteDoc(doc(db, 'afkPresence', user.uid));
+          notify('ok', 'Você entrou no áudio do Auditório e saiu da sala Jogador AFK.');
+        } catch (err) {
+          console.error('Erro ao remover presença AFK ao entrar no áudio:', err);
+        }
+      }
     } catch (err) {
       if (localMicStreamRef.current) {
         for (const t of localMicStreamRef.current.getTracks()) t.stop();

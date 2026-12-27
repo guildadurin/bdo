@@ -1793,6 +1793,7 @@ export function StreamingPage({
                 <AuditoriumRoom
                   profiles={profiles}
                   voiceParticipants={auditoriumVoice}
+                  isMeAfk={isMeAfk}
                   onOpenProfileModal={() => setProfileModalOpen(true)}
                   onNotice={flashNotice}
                 />
