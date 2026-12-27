@@ -702,8 +702,8 @@ service cloud.firestore {
       data.sessionId is string && data.sessionId.size() >= 4 && data.sessionId.size() <= 64 &&
       data.preferredQuality is string && data.preferredQuality in ['auto', '720p', '1080p'] &&
       data.status is string && data.status in ['waiting', 'offering', 'answered', 'connected'] &&
-      (!('offerSdp' in data) || (data.offerSdp is string && data.offerSdp.size() <= 20000)) &&
-      (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 20000)) &&
+      (!('offerSdp' in data) || (data.offerSdp is string && data.offerSdp.size() <= 50000)) &&
+      (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 50000)) &&
       data.joinedAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -1434,6 +1434,8 @@ service cloud.firestore {
             isAdmin() ||
             (
               isApprovedUser() && (
+                resource == null ||
+                viewerUid == request.auth.uid ||
                 existing().viewerUid == request.auth.uid ||
                 get(/databases/$(database)/documents/streamingRooms/$(roomId)).data.broadcasterUid == request.auth.uid
               )

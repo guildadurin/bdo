@@ -57,10 +57,37 @@ import { AuditoriumRoom, AvatarCircle, UserProfileModal } from './AuditoriumRoom
 import { OrnateFrame } from './OrnateFrame';
 
 const RTC_CONFIG: RTCConfiguration = {
+  iceCandidatePoolSize: 10,
   iceServers: [
-    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+    {
+      urls: [
+        'stun:stun.l.google.com:19302',
+        'stun:stun1.l.google.com:19302',
+        'stun:stun2.l.google.com:19302',
+        'stun:stun.cloudflare.com:3478',
+        'stun:openrelay.metered.ca:80',
+      ],
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:80',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
   ],
 };
+
+const MAX_SDP_LENGTH = 50000;
+const MAX_AUTO_RETRIES = 2;
 
 function makeEmptyRoom(meta: StreamingRoomMeta): StreamingRoomRecord {
   return {
@@ -149,23 +176,57 @@ async function applySenderQuality(pc: RTCPeerConnection, quality: StreamQuality)
 
 function waitForIceGatheringComplete(
   pc: RTCPeerConnection,
-  timeoutMs = 2500
+  timeoutMs = 4500
 ): Promise<void> {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
     let settled = false;
+    let hasSrflx = false;
+    let hasRelay = false;
+    let srflxTimer: number | null = null;
+    let relayTimer: number | null = null;
+
     const finish = () => {
       if (settled) return;
       settled = true;
       pc.removeEventListener('icegatheringstatechange', onState);
-      window.clearTimeout(timer);
+      pc.removeEventListener('icecandidate', onCandidate);
+      window.clearTimeout(hardTimer);
+      if (srflxTimer !== null) window.clearTimeout(srflxTimer);
+      if (relayTimer !== null) window.clearTimeout(relayTimer);
       resolve();
     };
+
     const onState = () => {
       if (pc.iceGatheringState === 'complete') finish();
     };
+
+    const onCandidate = (event: RTCPeerConnectionIceEvent) => {
+      const cand = event.candidate?.candidate ?? '';
+      if (!cand) return;
+      if (cand.includes(' typ srflx')) {
+        hasSrflx = true;
+        // Wait up to 1.8s after srflx so TURN relay can arrive without stalling if TURN is slow
+        if (srflxTimer === null && !hasRelay) {
+          srflxTimer = window.setTimeout(finish, 1800);
+        }
+      }
+      if (cand.includes(' typ relay')) {
+        hasRelay = true;
+        if (srflxTimer !== null) {
+          window.clearTimeout(srflxTimer);
+          srflxTimer = null;
+        }
+        // Give a brief grace window for remaining candidates once both srflx and relay exist
+        if (relayTimer === null && hasSrflx) {
+          relayTimer = window.setTimeout(finish, 350);
+        }
+      }
+    };
+
     pc.addEventListener('icegatheringstatechange', onState);
-    const timer = window.setTimeout(finish, timeoutMs);
+    pc.addEventListener('icecandidate', onCandidate);
+    const hardTimer = window.setTimeout(finish, timeoutMs);
   });
 }
 
@@ -257,7 +318,10 @@ export function StreamingPage({
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const broadcasterPcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const offeredViewerIdsRef = useRef<Set<string>>(new Set());
+  const inFlightOfferUidsRef = useRef<Set<string>>(new Set());
   const answeredViewerIdsRef = useRef<Set<string>>(new Set());
+  const broadcasterRetryCountRef = useRef<Map<string, number>>(new Map());
+  const broadcasterRetryTimersRef = useRef<Map<string, number>>(new Map());
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
   const viewerHandledOfferRef = useRef<string>('');
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -946,8 +1010,14 @@ export function StreamingPage({
         // Ignore close errors.
       }
     }
+    for (const timer of broadcasterRetryTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    broadcasterRetryTimersRef.current.clear();
+    broadcasterRetryCountRef.current.clear();
     broadcasterPcsRef.current.clear();
     offeredViewerIdsRef.current.clear();
+    inFlightOfferUidsRef.current.clear();
     answeredViewerIdsRef.current.clear();
     lastViewerCountRef.current = 0;
 
@@ -1130,6 +1200,11 @@ export function StreamingPage({
         // Cleanup peers that left
         for (const [peerUid, pc] of broadcasterPcsRef.current.entries()) {
           if (!activeIds.has(peerUid)) {
+            const pendingTimer = broadcasterRetryTimersRef.current.get(peerUid);
+            if (pendingTimer !== undefined) {
+              window.clearTimeout(pendingTimer);
+              broadcasterRetryTimersRef.current.delete(peerUid);
+            }
             try {
               pc.close();
             } catch {
@@ -1137,66 +1212,155 @@ export function StreamingPage({
             }
             broadcasterPcsRef.current.delete(peerUid);
             offeredViewerIdsRef.current.delete(peerUid);
+            inFlightOfferUidsRef.current.delete(peerUid);
             answeredViewerIdsRef.current.delete(peerUid);
+            broadcasterRetryCountRef.current.delete(peerUid);
           }
         }
 
-        // Handle waiting viewers (send offer) and answered viewers (apply answer)
+        const sendOfferToViewer = async (viewerUid: string, isRetry = false) => {
+          const displayStream = displayStreamRef.current;
+          if (!displayStream || inFlightOfferUidsRef.current.has(viewerUid)) return;
+          const pendingTimer = broadcasterRetryTimersRef.current.get(viewerUid);
+          if (pendingTimer !== undefined) {
+            window.clearTimeout(pendingTimer);
+            broadcasterRetryTimersRef.current.delete(viewerUid);
+          }
+          inFlightOfferUidsRef.current.add(viewerUid);
+          offeredViewerIdsRef.current.add(viewerUid);
+          answeredViewerIdsRef.current.delete(viewerUid);
+
+          const prevPc = broadcasterPcsRef.current.get(viewerUid);
+          if (prevPc) {
+            try {
+              prevPc.close();
+            } catch {
+              // Ignore close errors.
+            }
+            broadcasterPcsRef.current.delete(viewerUid);
+          }
+
+          try {
+            const pc = new RTCPeerConnection(RTC_CONFIG);
+            broadcasterPcsRef.current.set(viewerUid, pc);
+
+            const outboundStream = new MediaStream();
+            for (const track of displayStream.getTracks()) {
+              outboundStream.addTrack(track);
+              pc.addTrack(track, outboundStream);
+            }
+            if (micStreamRef.current) {
+              for (const mTrack of micStreamRef.current.getAudioTracks()) {
+                outboundStream.addTrack(mTrack);
+                pc.addTrack(mTrack, outboundStream);
+              }
+            }
+
+            let failureHandled = false;
+            const handlePeerFailure = () => {
+              if (failureHandled) return;
+              if (broadcasterPcsRef.current.get(viewerUid) !== pc) return;
+              failureHandled = true;
+
+              const retries = broadcasterRetryCountRef.current.get(viewerUid) ?? 0;
+              try {
+                pc.close();
+              } catch {
+                // Ignore close errors.
+              }
+              broadcasterPcsRef.current.delete(viewerUid);
+              answeredViewerIdsRef.current.delete(viewerUid);
+
+              if (retries < MAX_AUTO_RETRIES && displayStreamRef.current) {
+                broadcasterRetryCountRef.current.set(viewerUid, retries + 1);
+                const existingTimer = broadcasterRetryTimersRef.current.get(viewerUid);
+                if (existingTimer !== undefined) window.clearTimeout(existingTimer);
+                const timer = window.setTimeout(() => {
+                  broadcasterRetryTimersRef.current.delete(viewerUid);
+                  void sendOfferToViewer(viewerUid, true);
+                }, 1500);
+                broadcasterRetryTimersRef.current.set(viewerUid, timer);
+              } else {
+                offeredViewerIdsRef.current.delete(viewerUid);
+              }
+            };
+
+            pc.onconnectionstatechange = () => {
+              if (pc.connectionState === 'connected') {
+                broadcasterRetryCountRef.current.set(viewerUid, 0);
+                void applySenderQuality(pc, selectedQualityRef.current);
+              } else if (pc.connectionState === 'failed') {
+                handlePeerFailure();
+              } else if (pc.connectionState === 'closed') {
+                if (broadcasterPcsRef.current.get(viewerUid) === pc) {
+                  broadcasterPcsRef.current.delete(viewerUid);
+                }
+              }
+            };
+
+            pc.oniceconnectionstatechange = () => {
+              if (pc.iceConnectionState === 'failed') {
+                handlePeerFailure();
+              }
+            };
+
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            await waitForIceGatheringComplete(pc, 4500);
+            const sdp = pc.localDescription?.sdp ?? '';
+            if (!sdp || sdp.length > MAX_SDP_LENGTH) {
+              throw new Error('Falha ao preparar oferta WebRTC.');
+            }
+
+            if (broadcasterPcsRef.current.get(viewerUid) !== pc) return;
+
+            await updateDoc(
+              doc(db, 'streamingRooms', broadcastRoomId, 'viewers', viewerUid),
+              {
+                offerSdp: sdp,
+                status: 'offering',
+                updatedAt: serverTimestamp(),
+              }
+            );
+            await applySenderQuality(pc, selectedQualityRef.current);
+          } catch (err) {
+            offeredViewerIdsRef.current.delete(viewerUid);
+            console.error(
+              isRetry
+                ? 'Erro ao reenviar oferta WebRTC para espectador:'
+                : 'Erro ao enviar oferta WebRTC para espectador:',
+              err
+            );
+            if (!isRetry) {
+              flashNotice(
+                'err',
+                'Não foi possível enviar o sinal de vídeo para um espectador. Peça para ele tentar reconectar.'
+              );
+            }
+          } finally {
+            inFlightOfferUidsRef.current.delete(viewerUid);
+          }
+        };
+
+        // Handle waiting viewers (send offer or honor retry) and answered viewers (apply answer)
         for (const viewer of list) {
           if (viewer.viewerUid === user.uid) continue;
 
-          if (viewer.status === 'waiting' && !offeredViewerIdsRef.current.has(viewer.viewerUid)) {
-            offeredViewerIdsRef.current.add(viewer.viewerUid);
-            void (async () => {
-              const displayStream = displayStreamRef.current;
-              if (!displayStream) return;
-              try {
-                const pc = new RTCPeerConnection(RTC_CONFIG);
-                broadcasterPcsRef.current.set(viewer.viewerUid, pc);
+          if (viewer.status === 'waiting') {
+            if (inFlightOfferUidsRef.current.has(viewer.viewerUid)) continue;
+            const existingPc = broadcasterPcsRef.current.get(viewer.viewerUid);
+            const shouldReoffer =
+              !offeredViewerIdsRef.current.has(viewer.viewerUid) ||
+              !existingPc ||
+              existingPc.connectionState === 'failed' ||
+              existingPc.connectionState === 'closed' ||
+              existingPc.connectionState === 'disconnected' ||
+              answeredViewerIdsRef.current.has(viewer.viewerUid);
 
-                const outboundStream = new MediaStream();
-                for (const track of displayStream.getTracks()) {
-                  outboundStream.addTrack(track);
-                  pc.addTrack(track, outboundStream);
-                }
-                if (micStreamRef.current) {
-                  for (const mTrack of micStreamRef.current.getAudioTracks()) {
-                    outboundStream.addTrack(mTrack);
-                    pc.addTrack(mTrack, outboundStream);
-                  }
-                }
-
-                await applySenderQuality(pc, selectedQualityRef.current);
-
-                pc.onconnectionstatechange = () => {
-                  if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-                    broadcasterPcsRef.current.delete(viewer.viewerUid);
-                    offeredViewerIdsRef.current.delete(viewer.viewerUid);
-                    answeredViewerIdsRef.current.delete(viewer.viewerUid);
-                  }
-                };
-
-                const offer = await pc.createOffer();
-                await pc.setLocalDescription(offer);
-                await waitForIceGatheringComplete(pc, 2500);
-                const sdp = pc.localDescription?.sdp ?? '';
-                if (!sdp || sdp.length > 20000) {
-                  throw new Error('Falha ao preparar oferta WebRTC.');
-                }
-
-                await updateDoc(
-                  doc(db, 'streamingRooms', broadcastRoomId, 'viewers', viewer.viewerUid),
-                  {
-                    offerSdp: sdp,
-                    status: 'offering',
-                    updatedAt: serverTimestamp(),
-                  }
-                );
-              } catch (err) {
-                offeredViewerIdsRef.current.delete(viewer.viewerUid);
-                console.error('Erro ao enviar oferta WebRTC para espectador:', err);
-              }
-            })();
+            if (shouldReoffer) {
+              broadcasterRetryCountRef.current.set(viewer.viewerUid, 0);
+              void sendOfferToViewer(viewer.viewerUid, false);
+            }
           }
 
           if (
@@ -1219,11 +1383,15 @@ export function StreamingPage({
       },
       (err) => {
         console.error('Erro no listener de espectadores:', err);
+        flashNotice(
+          'err',
+          'Não foi possível acompanhar os espectadores desta sala. Tente reiniciar a transmissão.'
+        );
       }
     );
 
     return unsubscribe;
-  }, [isBroadcasting, broadcastRoomId, broadcastSessionId, user]);
+  }, [isBroadcasting, broadcastRoomId, broadcastSessionId, user, flashNotice]);
 
   // Viewer signaling loop: wait for offer and send answer
   useEffect(() => {
@@ -1262,17 +1430,32 @@ export function StreamingPage({
               };
 
               pc.onconnectionstatechange = () => {
+                if (viewerPcRef.current !== pc) return;
                 setViewerStatus(pc.connectionState);
+              };
+
+              pc.oniceconnectionstatechange = () => {
+                if (viewerPcRef.current !== pc) return;
+                if (
+                  pc.iceConnectionState === 'connected' ||
+                  pc.iceConnectionState === 'completed'
+                ) {
+                  setViewerStatus('connected');
+                } else if (pc.iceConnectionState === 'failed') {
+                  setViewerStatus('failed');
+                }
               };
 
               await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
-              await waitForIceGatheringComplete(pc, 2500);
+              await waitForIceGatheringComplete(pc, 4500);
               const sdp = pc.localDescription?.sdp ?? '';
-              if (!sdp || sdp.length > 20000) {
+              if (!sdp || sdp.length > MAX_SDP_LENGTH) {
                 throw new Error('Falha ao gerar resposta WebRTC.');
               }
+
+              if (viewerPcRef.current !== pc) return;
 
               await updateDoc(viewerDocRef, {
                 answerSdp: sdp,
@@ -1289,11 +1472,38 @@ export function StreamingPage({
       },
       (err) => {
         console.error('Erro ao acompanhar sinalização da sala:', err);
+        setViewerStatus('failed');
       }
     );
 
     return unsubscribe;
   }, [isWatching, watchingRoomId, watchingSessionId, user, attachVideoStream, flashNotice]);
+
+  const handleRetryWatch = useCallback(async () => {
+    if (!isWatching || !watchingRoomId || !user) return;
+    audioEngine.playSfx('click');
+    if (viewerPcRef.current) {
+      try {
+        viewerPcRef.current.close();
+      } catch {
+        // Ignore close errors.
+      }
+      viewerPcRef.current = null;
+    }
+    viewerHandledOfferRef.current = '';
+    setViewerStatus('connecting');
+    setNotice(null);
+    try {
+      await updateDoc(doc(db, 'streamingRooms', watchingRoomId, 'viewers', user.uid), {
+        status: 'waiting',
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error('Erro ao solicitar reconexão:', err);
+      setViewerStatus('failed');
+      flashNotice('err', 'Não foi possível solicitar reconexão. Tente sair e assistir novamente.');
+    }
+  }, [flashNotice, isWatching, user, watchingRoomId]);
 
   // If the broadcaster stops the room while we're watching, exit viewer cleanly
   useEffect(() => {
@@ -2520,11 +2730,20 @@ export function StreamingPage({
 
               {/* Viewer connecting overlay */}
               {isViewerOfSelected && viewerStatus !== 'connected' && (
-                <div className="pointer-events-none absolute top-4 left-4 z-10 px-3 py-1.5 bg-[#090807]/85 border border-[#c9a14a]/30 text-xs text-[#e6c678] flex items-center gap-2">
+                <div className="absolute top-4 left-4 z-10 px-3 py-1.5 bg-[#090807]/90 border border-[#c9a14a]/35 text-xs text-[#e6c678] flex items-center gap-2.5">
                   {viewerStatus === 'connecting' && (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   )}
                   <span>{getSafeConnectionMessage(viewerStatus)}</span>
+                  {viewerStatus === 'failed' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryWatch()}
+                      className="ml-1 px-2.5 py-0.5 bg-[#c9a14a] text-[#090807] font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      Tentar reconectar
+                    </button>
+                  )}
                 </div>
               )}
 

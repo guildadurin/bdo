@@ -355,8 +355,8 @@
         "sessionId": { "type": "string", "minLength": 4, "maxLength": 64 },
         "preferredQuality": { "type": "string", "enum": ["auto", "720p", "1080p"] },
         "status": { "type": "string", "enum": ["waiting", "offering", "answered", "connected"] },
-        "offerSdp": { "type": "string", "maxLength": 20000 },
-        "answerSdp": { "type": "string", "maxLength": 20000 },
+        "offerSdp": { "type": "string", "maxLength": 50000 },
+        "answerSdp": { "type": "string", "maxLength": 50000 },
         "joinedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
