@@ -440,6 +440,20 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["fromUid", "toUid", "type", "sdp", "sessionId", "updatedAt"]
+    },
+    "AfkPresence": {
+      "title": "AfkPresence",
+      "description": "Presença silenciosa de jogadores ausentes temporariamente na sala Jogador AFK (sem áudio, mensagens ou imagens)",
+      "type": "object",
+      "properties": {
+        "participantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "room": { "type": "string", "enum": ["afk"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "familyName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUid", "room", "displayName", "familyName", "joinedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -526,6 +540,10 @@
     "/auditoriumSignals/{signalId}": {
       "schema": { "$ref": "#/entities/AuditoriumSignal" },
       "description": "Sinalização WebRTC par-a-par privada entre participantes do Auditório"
+    },
+    "/afkPresence/{participantUid}": {
+      "schema": { "$ref": "#/entities/AfkPresence" },
+      "description": "Lista de presença silenciosa da sala Jogador AFK (sem áudio, texto ou imagens)"
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },

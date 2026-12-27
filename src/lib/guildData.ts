@@ -127,7 +127,16 @@ export const STREAMING_ROOMS: StreamingRoomMeta[] = [
   },
 ];
 
-export type StreamingChannelSelection = StreamingRoomId | 'auditorio';
+export type StreamingChannelSelection = StreamingRoomId | 'auditorio' | 'afk';
+
+export interface AfkPresenceRecord {
+  participantUid: string;
+  room: 'afk';
+  displayName: string;
+  familyName: string;
+  joinedAt?: Date | null;
+  updatedAt?: Date | null;
+}
 
 export interface UserProfileRecord {
   userId: string;

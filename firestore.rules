@@ -844,6 +844,31 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidAfkPresence(data, participantUid) {
+      return data.keys().hasAll([
+        'participantUid',
+        'room',
+        'displayName',
+        'familyName',
+        'joinedAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'participantUid',
+        'room',
+        'displayName',
+        'familyName',
+        'joinedAt',
+        'updatedAt'
+      ]) &&
+      data.participantUid is string && data.participantUid == participantUid && data.participantUid.size() <= 128 &&
+      data.room is string && data.room == 'afk' &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+      data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 40 &&
+      data.joinedAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidAuditoriumSignal(data) {
       return data.keys().hasAll([
         'fromUid',
@@ -1614,6 +1639,27 @@ service cloud.firestore {
         existing().fromUid == request.auth.uid ||
         existing().toUid == request.auth.uid ||
         isAdmin()
+      );
+    }
+
+    match /afkPresence/{participantUid} {
+      allow get: if isValidId(participantUid) &&
+        isVerifiedUser() &&
+        (isAdmin() || isApprovedUser()) &&
+        existing().room == 'afk';
+      allow list: if isVerifiedUser() &&
+        (isAdmin() || isApprovedUser()) &&
+        resource.data.room == 'afk';
+      allow create: if isValidId(participantUid) &&
+        isVerifiedUser() &&
+        participantUid == request.auth.uid &&
+        (isAdmin() || isApprovedUser()) &&
+        isValidAfkPresence(incoming(), participantUid) &&
+        incoming().joinedAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(participantUid) && isVerifiedUser() && (
+        participantUid == request.auth.uid || isAdmin()
       );
     }
   }

@@ -111,7 +111,7 @@ function AppShell() {
                   ['regras', 'Regras'],
                   ['taverna', 'Taverna'],
                   ['streamers', 'Streamers'],
-                  ['streaming', 'Streaming'],
+                  ['streaming', 'Streaming e Call'],
                   ['recrutamento', 'Recrutamento'],
                   ['admin', 'Admin'],
                 ] as [GuildPage, string][]

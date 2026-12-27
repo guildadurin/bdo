@@ -23,6 +23,7 @@ import {
   Monitor,
   MonitorOff,
   MonitorUp,
+  Moon,
   PictureInPicture2,
   Radio,
   ShieldAlert,
@@ -38,6 +39,7 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   STREAM_QUALITY_OPTIONS,
   STREAMING_ROOMS,
+  type AfkPresenceRecord,
   type AuditoriumVoiceRecord,
   type GuildPage,
   type StreamQuality,
@@ -48,6 +50,7 @@ import {
   type StreamingViewerRecord,
   type UserProfileRecord,
 } from '../lib/guildData';
+import { AfkRoom } from './AfkRoom';
 import { AuditoriumRoom, AvatarCircle, UserProfileModal } from './AuditoriumRoom';
 import { OrnateFrame } from './OrnateFrame';
 
@@ -199,10 +202,11 @@ export function StreamingPage({
     'sala-3': makeEmptyRoom(STREAMING_ROOMS[2]),
   });
 
-  // User profiles (for profile photos) & Auditorium voice presence
+  // User profiles (for profile photos), Auditorium voice presence, and AFK presence
   const [profiles, setProfiles] = useState<Record<string, UserProfileRecord>>({});
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [auditoriumVoice, setAuditoriumVoice] = useState<AuditoriumVoiceRecord[]>([]);
+  const [afkParticipants, setAfkParticipants] = useState<AfkPresenceRecord[]>([]);
 
   // Setup options before/during broadcast
   const [selectedQuality, setSelectedQuality] = useState<StreamQuality>('auto');
@@ -414,6 +418,45 @@ export function StreamingPage({
           };
         });
         setAuditoriumVoice(list);
+      },
+      () => {}
+    );
+    return unsubscribe;
+  }, [canUseRooms]);
+
+  // Subscribe to Jogador AFK silent presence only when authorized
+  useEffect(() => {
+    if (!canUseRooms) {
+      setAfkParticipants([]);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'afkPresence'),
+      where('room', '==', 'afk'),
+      limit(50)
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const list: AfkPresenceRecord[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            participantUid: String(data.participantUid ?? d.id),
+            room: 'afk',
+            displayName: String(data.displayName ?? 'Membro'),
+            familyName: String(data.familyName ?? ''),
+            joinedAt:
+              data.joinedAt && typeof data.joinedAt.toDate === 'function'
+                ? data.joinedAt.toDate()
+                : null,
+            updatedAt:
+              data.updatedAt && typeof data.updatedAt.toDate === 'function'
+                ? data.updatedAt.toDate()
+                : null,
+          };
+        });
+        setAfkParticipants(list);
       },
       () => {}
     );
@@ -1363,6 +1406,18 @@ export function StreamingPage({
     setNotice(null);
   };
 
+  const handleSelectAfk = () => {
+    if (selectedChannel === 'afk') return;
+    audioEngine.playSfx('nav');
+    setSelectedChannel('afk');
+    setNotice(null);
+  };
+
+  const isMeAfk = useMemo(
+    () => Boolean(user && afkParticipants.some((p) => p.participantUid === user.uid)),
+    [user, afkParticipants]
+  );
+
   const myProfile = user ? profiles[user.uid] ?? null : null;
   const myAvatarSrc = myProfile?.avatarDataUrl || user?.photoURL || undefined;
   const myLabel = myProfile?.familyName || familyName || user?.displayName || 'Membro';
@@ -1386,10 +1441,10 @@ export function StreamingPage({
             Transmissão de Tela, Áudio e Comunidade
           </p>
           <h1 className="font-display text-3xl md:text-5xl font-semibold text-[#f2ece1] mb-2.5 text-balance">
-            Streaming da Guilda
+            Streaming e Call
           </h1>
           <p className="text-sm md:text-base text-[#bfb5a5] max-w-2xl">
-            Três salas de transmissão de tela com áudio e qualidade ajustável (automático, 720p e 1080p) e o Auditório para conversas por áudio, imagens e texto. Acesso exclusivo para membros com candidatura aprovada.
+            Três salas de transmissão de tela com áudio e qualidade ajustável (automático, 720p e 1080p), o Auditório para conversas por áudio, imagens e texto, e a sala Jogador AFK para ausências temporárias. Acesso exclusivo para membros com candidatura aprovada.
           </p>
         </div>
 
@@ -1429,7 +1484,7 @@ export function StreamingPage({
                 Salas da Guilda
               </span>
               <span className="text-xs text-[#9c9282] tabular-nums">
-                4 salas
+                5 salas
               </span>
             </div>
 
@@ -1580,11 +1635,70 @@ export function StreamingPage({
                     )}
                   </div>
                 </button>
+
+                {/* Fifth room: Jogador AFK (Silent presence only) */}
+                <button
+                  type="button"
+                  onClick={handleSelectAfk}
+                  className={`w-full text-left p-3 mt-2 border transition-colors cursor-pointer ${
+                    selectedChannel === 'afk'
+                      ? 'bg-[#19140e] border-[#c9a14a]/55'
+                      : 'bg-[#110f0c] border-[#c9a14a]/12 hover:border-[#c9a14a]/35'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Moon
+                        className={`w-4 h-4 shrink-0 ${
+                          selectedChannel === 'afk' || afkParticipants.length > 0
+                            ? 'text-[#e6c678]'
+                            : 'text-[#8f8574]'
+                        }`}
+                      />
+                      <span className="font-medium text-sm text-[#f2ece1] truncate">
+                        Jogador AFK
+                      </span>
+                    </div>
+
+                    {!canUseRooms ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#9c9282] whitespace-nowrap shrink-0">
+                        <Lock className="w-3 h-3 text-[#c9a14a]" />
+                        Restrito
+                      </span>
+                    ) : afkParticipants.length > 0 ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#e6c678] whitespace-nowrap shrink-0 tabular-nums">
+                        <Users className="w-3 h-3" />
+                        {afkParticipants.length}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-[#7e7566] whitespace-nowrap shrink-0">
+                        Livre
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-[#9c9282] truncate mb-2">
+                    Ausência temporária · silenciosa
+                  </p>
+
+                  <div className="flex items-center gap-2 text-[11px] text-[#7e7566] tabular-nums">
+                    {!canUseRooms ? (
+                      <span>Somente aprovados</span>
+                    ) : afkParticipants.length > 0 ? (
+                      <span className="text-[#bfb5a5]">
+                        {afkParticipants.length}{' '}
+                        {afkParticipants.length === 1 ? 'jogador ausente' : 'jogadores ausentes'}
+                      </span>
+                    ) : (
+                      <span>Sem áudio, chat ou imagens</span>
+                    )}
+                  </div>
+                </button>
               </div>
             </div>
 
             {/* Room Activity / Viewers (shown to broadcaster) */}
-            {selectedChannel !== 'auditorio' && isBroadcasterOfSelected && (
+            {selectedChannel !== 'auditorio' && selectedChannel !== 'afk' && isBroadcasterOfSelected && (
               <div className="px-4 py-3 border-t border-[#c9a14a]/16 flex-1 min-h-0 overflow-y-auto">
                 <div className="flex items-center justify-between text-xs text-[#a69c8c] mb-2">
                   <span>Espectadores na sala</span>
@@ -1645,7 +1759,13 @@ export function StreamingPage({
                         {myLabel}
                       </p>
                       <p className="text-[11px] text-[#8f8574] truncate">
-                        {isBroadcasting ? 'Transmitindo' : isWatching ? 'Assistindo' : 'Editar foto'}
+                        {isMeAfk
+                          ? 'Ausente (AFK)'
+                          : isBroadcasting
+                            ? 'Transmitindo'
+                            : isWatching
+                              ? 'Assistindo'
+                              : 'Editar foto'}
                       </p>
                     </div>
                   </button>
@@ -1714,6 +1834,69 @@ export function StreamingPage({
                         </p>
                         <p className="text-sm text-[#a69c8c]">
                           Somente membros com a candidatura aprovada pelo administrador podem acessar o Auditório. Você já pode configurar sua foto de perfil na barra ao lado.
+                        </p>
+                      </div>
+                      {onNavigate && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            audioEngine.playSfx('nav');
+                            onNavigate('recrutamento');
+                          }}
+                          className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer"
+                        >
+                          Ir para Recrutamento
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )
+            ) : selectedChannel === 'afk' ? (
+              canUseRooms ? (
+                <AfkRoom
+                  participants={afkParticipants}
+                  profiles={profiles}
+                  onNotice={flashNotice}
+                />
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center px-6 py-16 text-center space-y-5">
+                  <div className="w-14 h-14 border border-[#c9a14a]/35 bg-[#120f0b] flex items-center justify-center">
+                    <Lock className="w-7 h-7 text-[#e6c678]" />
+                  </div>
+                  {!user ? (
+                    <>
+                      <div className="space-y-2 max-w-lg">
+                        <p className="font-display text-2xl font-semibold text-[#f2ece1]">
+                          Sala Jogador AFK restrita a membros aprovados
+                        </p>
+                        <p className="text-sm text-[#a69c8c]">
+                          Entre com sua conta Google aprovada para acessar a sala silenciosa de ausência temporária.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={signingIn}
+                        onClick={() => void signInWithGoogle()}
+                        className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+                        Entrar com Google
+                      </button>
+                    </>
+                  ) : checkingApproval ? (
+                    <div className="flex items-center justify-center gap-2.5 text-sm text-[#bfb5a5]">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#c9a14a]" />
+                      <span>Verificando sua aprovação...</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-2 max-w-lg">
+                        <p className="font-display text-2xl font-semibold text-[#f2ece1]">
+                          Candidatura ainda não aprovada
+                        </p>
+                        <p className="text-sm text-[#a69c8c]">
+                          Somente membros com a candidatura aprovada pelo administrador podem acessar a sala Jogador AFK.
                         </p>
                       </div>
                       {onNavigate && (
