@@ -869,6 +869,34 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidStreamingRoomPresence(data, participantUid) {
+      return data.keys().hasAll([
+        'participantUid',
+        'roomId',
+        'role',
+        'displayName',
+        'familyName',
+        'joinedAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'participantUid',
+        'roomId',
+        'role',
+        'displayName',
+        'familyName',
+        'joinedAt',
+        'updatedAt'
+      ]) &&
+      data.participantUid is string && data.participantUid == participantUid && data.participantUid.size() <= 128 &&
+      data.roomId is string && data.roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+      data.role is string && data.role in ['broadcaster', 'viewer'] &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+      data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 40 &&
+      data.joinedAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidAuditoriumSignal(data) {
       return data.keys().hasAll([
         'fromUid',
@@ -1658,6 +1686,41 @@ service cloud.firestore {
         incoming().joinedAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if false;
+      allow delete: if isValidId(participantUid) && isVerifiedUser() && (
+        participantUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /streamingRoomPresence/{participantUid} {
+      allow get: if isValidId(participantUid) &&
+        isVerifiedUser() &&
+        (isAdmin() || isApprovedUser()) &&
+        existing().roomId in ['sala-1', 'sala-2', 'sala-3'];
+      allow list: if isVerifiedUser() &&
+        (isAdmin() || isApprovedUser()) &&
+        resource.data.roomId in ['sala-1', 'sala-2', 'sala-3'];
+      allow create: if isValidId(participantUid) &&
+        isVerifiedUser() &&
+        participantUid == request.auth.uid &&
+        (isAdmin() || isApprovedUser()) &&
+        isValidStreamingRoomPresence(incoming(), participantUid) &&
+        incoming().joinedAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(participantUid) &&
+        isVerifiedUser() &&
+        participantUid == request.auth.uid &&
+        (isAdmin() || isApprovedUser()) &&
+        isValidStreamingRoomPresence(incoming(), participantUid) &&
+        incoming().participantUid == existing().participantUid &&
+        incoming().joinedAt == existing().joinedAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'roomId',
+          'role',
+          'displayName',
+          'familyName',
+          'updatedAt'
+        ]);
       allow delete: if isValidId(participantUid) && isVerifiedUser() && (
         participantUid == request.auth.uid || isAdmin()
       );

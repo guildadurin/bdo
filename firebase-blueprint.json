@@ -454,6 +454,21 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["participantUid", "room", "displayName", "familyName", "joinedAt", "updatedAt"]
+    },
+    "StreamingRoomPresence": {
+      "title": "StreamingRoomPresence",
+      "description": "Presença pública (entre aprovados) de usuários que estão usando a Sala 1, Sala 2 ou Sala 3",
+      "type": "object",
+      "properties": {
+        "participantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "roomId": { "type": "string", "enum": ["sala-1", "sala-2", "sala-3"] },
+        "role": { "type": "string", "enum": ["broadcaster", "viewer"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "familyName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUid", "roomId", "role", "displayName", "familyName", "joinedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -544,6 +559,10 @@
     "/afkPresence/{participantUid}": {
       "schema": { "$ref": "#/entities/AfkPresence" },
       "description": "Lista de presença silenciosa da sala Jogador AFK (sem áudio, texto ou imagens)"
+    },
+    "/streamingRoomPresence/{participantUid}": {
+      "schema": { "$ref": "#/entities/StreamingRoomPresence" },
+      "description": "Perfis dos usuários presentes na Sala 1, Sala 2 e Sala 3 (sem dados privados de WebRTC)"
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },

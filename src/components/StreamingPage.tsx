@@ -46,6 +46,7 @@ import {
   type StreamingChannelSelection,
   type StreamingRoomId,
   type StreamingRoomMeta,
+  type StreamingRoomPresenceRecord,
   type StreamingRoomRecord,
   type StreamingViewerRecord,
   type UserProfileRecord,
@@ -202,11 +203,12 @@ export function StreamingPage({
     'sala-3': makeEmptyRoom(STREAMING_ROOMS[2]),
   });
 
-  // User profiles (for profile photos), Auditorium voice presence, and AFK presence
+  // User profiles (for profile photos), Auditorium voice presence, AFK presence, and Streaming room presence
   const [profiles, setProfiles] = useState<Record<string, UserProfileRecord>>({});
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [auditoriumVoice, setAuditoriumVoice] = useState<AuditoriumVoiceRecord[]>([]);
   const [afkParticipants, setAfkParticipants] = useState<AfkPresenceRecord[]>([]);
+  const [roomPresence, setRoomPresence] = useState<StreamingRoomPresenceRecord[]>([]);
 
   // Setup options before/during broadcast
   const [selectedQuality, setSelectedQuality] = useState<StreamQuality>('auto');
@@ -463,6 +465,212 @@ export function StreamingPage({
     return unsubscribe;
   }, [canUseRooms]);
 
+  // Subscribe to Sala 1, Sala 2, and Sala 3 participant presence only when authorized
+  useEffect(() => {
+    if (!canUseRooms) {
+      setRoomPresence([]);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'streamingRoomPresence'),
+      where('roomId', 'in', ['sala-1', 'sala-2', 'sala-3']),
+      limit(60)
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const list: StreamingRoomPresenceRecord[] = snap.docs.map((d) => {
+          const data = d.data();
+          const rawRoom = String(data.roomId ?? 'sala-1');
+          const roomId: StreamingRoomId =
+            rawRoom === 'sala-2' || rawRoom === 'sala-3' ? rawRoom : 'sala-1';
+          const role: 'broadcaster' | 'viewer' =
+            data.role === 'broadcaster' ? 'broadcaster' : 'viewer';
+          return {
+            participantUid: String(data.participantUid ?? d.id),
+            roomId,
+            role,
+            displayName: String(data.displayName ?? 'Membro'),
+            familyName: String(data.familyName ?? ''),
+            joinedAt:
+              data.joinedAt && typeof data.joinedAt.toDate === 'function'
+                ? data.joinedAt.toDate()
+                : null,
+            updatedAt:
+              data.updatedAt && typeof data.updatedAt.toDate === 'function'
+                ? data.updatedAt.toDate()
+                : null,
+          };
+        });
+        setRoomPresence(list);
+      },
+      () => {}
+    );
+    return unsubscribe;
+  }, [canUseRooms]);
+
+  const isMeAfk = useMemo(
+    () => Boolean(user && afkParticipants.some((p) => p.participantUid === user.uid)),
+    [user, afkParticipants]
+  );
+
+  const myRoomPresence = useMemo(
+    () =>
+      user ? roomPresence.find((p) => p.participantUid === user.uid) ?? null : null,
+    [user, roomPresence]
+  );
+
+  const roomPresenceByRoom = useMemo(() => {
+    const grouped: Record<StreamingRoomId, StreamingRoomPresenceRecord[]> = {
+      'sala-1': [],
+      'sala-2': [],
+      'sala-3': [],
+    };
+    const seenByRoom: Record<StreamingRoomId, Set<string>> = {
+      'sala-1': new Set(),
+      'sala-2': new Set(),
+      'sala-3': new Set(),
+    };
+
+    for (const p of roomPresence) {
+      if (!seenByRoom[p.roomId].has(p.participantUid)) {
+        seenByRoom[p.roomId].add(p.participantUid);
+        grouped[p.roomId].push(p);
+      }
+    }
+
+    // Ensure an active broadcaster always appears immediately even before presence snapshot arrives
+    for (const meta of STREAMING_ROOMS) {
+      const room = rooms[meta.id];
+      if (room.isLive && room.broadcasterUid && !seenByRoom[meta.id].has(room.broadcasterUid)) {
+        seenByRoom[meta.id].add(room.broadcasterUid);
+        grouped[meta.id].unshift({
+          participantUid: room.broadcasterUid,
+          roomId: meta.id,
+          role: 'broadcaster',
+          displayName: room.broadcasterName || 'Membro',
+          familyName: room.broadcasterFamily || room.broadcasterName || 'Membro',
+          joinedAt: null,
+          updatedAt: null,
+        });
+      }
+    }
+
+    // Sort broadcasters first, then alphabetically by family/display name
+    for (const meta of STREAMING_ROOMS) {
+      grouped[meta.id].sort((a, b) => {
+        if (a.role !== b.role) return a.role === 'broadcaster' ? -1 : 1;
+        return (a.familyName || a.displayName).localeCompare(
+          b.familyName || b.displayName,
+          'pt-BR'
+        );
+      });
+    }
+
+    return grouped;
+  }, [roomPresence, rooms]);
+
+  // Refs for presence & AFK cleanup without stale closures or race conditions
+  const isMeAfkRef = useRef(isMeAfk);
+  isMeAfkRef.current = isMeAfk;
+  const hasMyRoomPresenceRef = useRef(false);
+  hasMyRoomPresenceRef.current = Boolean(myRoomPresence);
+  const profilesRef = useRef(profiles);
+  profilesRef.current = profiles;
+  const presenceQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const selectedChannelRef = useRef<StreamingChannelSelection>(selectedChannel);
+  selectedChannelRef.current = selectedChannel;
+
+  const removeFromAfkIfPresent = useCallback(
+    async (roomLabel?: string): Promise<boolean> => {
+      if (!user || !isMeAfkRef.current) return false;
+      try {
+        await deleteDoc(doc(db, 'afkPresence', user.uid));
+        if (roomLabel) {
+          flashNotice(
+            'ok',
+            `Você entrou na ${roomLabel} e saiu automaticamente da sala Jogador AFK.`
+          );
+        }
+        return true;
+      } catch (err) {
+        console.error('Erro ao remover usuário da sala Jogador AFK:', err);
+        return false;
+      }
+    },
+    [flashNotice, user]
+  );
+
+  const syncMyRoomPresence = useCallback(
+    (roomId: StreamingRoomId, role: 'broadcaster' | 'viewer') => {
+      if (!canUseRooms || !user) return;
+      const currentProfile = profilesRef.current[user.uid];
+      const displayName = (
+        currentProfile?.displayName ||
+        user.displayName ||
+        familyName ||
+        'Membro'
+      )
+        .trim()
+        .slice(0, 60) || 'Membro';
+      const resolvedFamily = (
+        currentProfile?.familyName ||
+        familyName ||
+        user.displayName ||
+        'Membro'
+      )
+        .trim()
+        .slice(0, 40) || 'Membro';
+
+      const docRef = doc(db, 'streamingRoomPresence', user.uid);
+      const run = async () => {
+        try {
+          if (hasMyRoomPresenceRef.current) {
+            await updateDoc(docRef, {
+              roomId,
+              role,
+              displayName,
+              familyName: resolvedFamily,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(docRef, {
+              participantUid: user.uid,
+              roomId,
+              role,
+              displayName,
+              familyName: resolvedFamily,
+              joinedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            hasMyRoomPresenceRef.current = true;
+          }
+        } catch (err) {
+          console.error('Erro ao atualizar presença na sala de transmissão:', err);
+        }
+      };
+
+      presenceQueueRef.current = presenceQueueRef.current.then(run, run);
+    },
+    [canUseRooms, familyName, user]
+  );
+
+  const leaveMyRoomPresence = useCallback(() => {
+    if (!user) return;
+    if (!hasMyRoomPresenceRef.current) return;
+    const docRef = doc(db, 'streamingRoomPresence', user.uid);
+    const run = async () => {
+      try {
+        await deleteDoc(docRef);
+        hasMyRoomPresenceRef.current = false;
+      } catch (err) {
+        console.error('Erro ao sair da presença da sala de transmissão:', err);
+      }
+    };
+    presenceQueueRef.current = presenceQueueRef.current.then(run, run);
+  }, [user]);
+
   // Subscribe to streaming rooms only when authorized (approved candidate or admin)
   useEffect(() => {
     if (!canUseRooms) {
@@ -708,11 +916,14 @@ export function StreamingPage({
         }
       }
       if (!silent) {
+        if (targetRoomId && selectedChannelRef.current === targetRoomId) {
+          syncMyRoomPresence(targetRoomId, 'viewer');
+        }
         audioEngine.playSfx('click');
         flashNotice('ok', 'Transmissão encerrada.');
       }
     },
-    [broadcastRoomId, cleanupBroadcastResources, flashNotice, user]
+    [broadcastRoomId, cleanupBroadcastResources, flashNotice, syncMyRoomPresence, user]
   );
 
   const leaveWatching = useCallback(
@@ -760,6 +971,9 @@ export function StreamingPage({
   const isWatchingRef = useRef(isWatching);
   isWatchingRef.current = isWatching;
 
+  const leaveMyRoomPresenceRef = useRef(leaveMyRoomPresence);
+  leaveMyRoomPresenceRef.current = leaveMyRoomPresence;
+
   useEffect(() => {
     const onBeforeUnload = () => {
       if (isBroadcastingRef.current) {
@@ -767,6 +981,9 @@ export function StreamingPage({
       }
       if (isWatchingRef.current) {
         void leaveWatchingRef.current(true);
+      }
+      if (hasMyRoomPresenceRef.current) {
+        leaveMyRoomPresenceRef.current();
       }
     };
     window.addEventListener('beforeunload', onBeforeUnload);
@@ -777,6 +994,9 @@ export function StreamingPage({
       }
       if (isWatchingRef.current) {
         void leaveWatchingRef.current(true);
+      }
+      if (hasMyRoomPresenceRef.current) {
+        leaveMyRoomPresenceRef.current();
       }
     };
   }, []);
@@ -1135,14 +1355,23 @@ export function StreamingPage({
       setBroadcastSessionId(sessionId);
       attachVideoStream(combinedPreview, true);
       startAudioMeter(combinedPreview);
+      syncMyRoomPresence(selectedRoomId, 'broadcaster');
+      const leftAfk = await removeFromAfkIfPresent();
 
       if (shareSystemAudio && !gotScreenAudio) {
         flashNotice(
           'ok',
-          'Transmissão iniciada. Dica: para enviar o som do jogo/guia, marque "Compartilhar áudio" na janela do navegador.'
+          leftAfk
+            ? 'Transmissão iniciada e você saiu da sala Jogador AFK. Dica: para enviar o som do jogo/guia, marque "Compartilhar áudio" na janela do navegador.'
+            : 'Transmissão iniciada. Dica: para enviar o som do jogo/guia, marque "Compartilhar áudio" na janela do navegador.'
         );
       } else {
-        flashNotice('ok', `Transmitindo ao vivo na ${meta.label} (${getQualityMeta(selectedQuality).label}).`);
+        flashNotice(
+          'ok',
+          leftAfk
+            ? `Transmitindo ao vivo na ${meta.label} (${getQualityMeta(selectedQuality).label}). Você saiu automaticamente da sala Jogador AFK.`
+            : `Transmitindo ao vivo na ${meta.label} (${getQualityMeta(selectedQuality).label}).`
+        );
       }
     } catch (error) {
       const errName = (error as { name?: string })?.name ?? '';
@@ -1212,6 +1441,9 @@ export function StreamingPage({
       setWatchingSessionId(room.sessionId);
       setViewerStatus('connecting');
       setAutoplayBlocked(false);
+      syncMyRoomPresence(roomId, 'viewer');
+      const watchMeta = STREAMING_ROOMS.find((r) => r.id === roomId) ?? STREAMING_ROOMS[0];
+      void removeFromAfkIfPresent(watchMeta.label);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `streamingRooms/${roomId}/viewers/${user.uid}`);
     } finally {
@@ -1392,11 +1624,26 @@ export function StreamingPage({
   };
 
   const handleSelectRoom = (roomId: StreamingRoomId) => {
-    if (selectedChannel === roomId && roomId === selectedRoomId) return;
+    const alreadyInRoom = selectedChannel === roomId && roomId === selectedRoomId;
+    const needsPresenceSync =
+      canUseRooms &&
+      Boolean(user) &&
+      (isMeAfk || myRoomPresence?.roomId !== roomId);
+
+    if (alreadyInRoom && !needsPresenceSync) return;
+
+    const meta = STREAMING_ROOMS.find((r) => r.id === roomId) ?? STREAMING_ROOMS[0];
     audioEngine.playSfx('nav');
     setSelectedRoomId(roomId);
     setSelectedChannel(roomId);
     setNotice(null);
+
+    if (canUseRooms && user) {
+      const role: 'broadcaster' | 'viewer' =
+        isBroadcasting && broadcastRoomId === roomId ? 'broadcaster' : 'viewer';
+      syncMyRoomPresence(roomId, role);
+      void removeFromAfkIfPresent(meta.label);
+    }
   };
 
   const handleSelectAuditorium = () => {
@@ -1404,12 +1651,8 @@ export function StreamingPage({
     audioEngine.playSfx('nav');
     setSelectedChannel('auditorio');
     setNotice(null);
+    leaveMyRoomPresence();
   };
-
-  const isMeAfk = useMemo(
-    () => Boolean(user && afkParticipants.some((p) => p.participantUid === user.uid)),
-    [user, afkParticipants]
-  );
 
   const enteringAfkRef = useRef(false);
 
@@ -1420,6 +1663,8 @@ export function StreamingPage({
       setSelectedChannel('afk');
       setNotice(null);
     }
+
+    leaveMyRoomPresence();
 
     if (!canUseRooms || !user || isMeAfk || enteringAfkRef.current) {
       return;
@@ -1537,6 +1782,7 @@ export function StreamingPage({
                 const isSelected = selectedChannel === meta.id;
                 const isMyBroadcast = isBroadcasting && broadcastRoomId === meta.id;
                 const isMyWatch = isWatching && watchingRoomId === meta.id;
+                const membersInRoom = roomPresenceByRoom[meta.id] ?? [];
 
                 return (
                   <button
@@ -1597,15 +1843,61 @@ export function StreamingPage({
                           <span aria-hidden="true">·</span>
                           <span className="shrink-0 inline-flex items-center gap-1">
                             <Users className="w-3 h-3" />
-                            {room.viewerCount}
+                            {Math.max(room.viewerCount, membersInRoom.length)}
                           </span>
                         </>
                       ) : (
                         <span className="text-[#7e7566]">
-                          Pronta para transmitir
+                          {membersInRoom.length > 0
+                            ? `${membersInRoom.length} ${membersInRoom.length === 1 ? 'perfil na sala' : 'perfis na sala'}`
+                            : 'Pronta para transmitir'}
                         </span>
                       )}
                     </div>
+
+                    {canUseRooms && membersInRoom.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-[#c9a14a]/12 flex items-center gap-2">
+                        <div className="flex items-center -space-x-2">
+                          {membersInRoom.slice(0, 4).map((member) => {
+                            const memberProfile = profiles[member.participantUid];
+                            const avatarSrc =
+                              memberProfile?.avatarDataUrl ||
+                              (user && member.participantUid === user.uid
+                                ? user.photoURL || undefined
+                                : undefined);
+                            const label =
+                              memberProfile?.familyName ||
+                              member.familyName ||
+                              member.displayName ||
+                              'Membro';
+                            return (
+                              <AvatarCircle
+                                key={member.participantUid}
+                                src={avatarSrc}
+                                name={label}
+                                size="xs"
+                                speaking={member.role === 'broadcaster'}
+                                className="ring-1 ring-[#110f0c]"
+                              />
+                            );
+                          })}
+                          {membersInRoom.length > 4 && (
+                            <span className="w-7 h-7 rounded-full bg-[#1b1610] border border-[#c9a14a]/35 ring-1 ring-[#110f0c] text-[10px] text-[#e6c678] flex items-center justify-center tabular-nums">
+                              +{membersInRoom.length - 4}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-[#9c9282] truncate">
+                          {membersInRoom.length === 1
+                            ? membersInRoom[0].participantUid === user?.uid
+                              ? 'Você na sala'
+                              : profiles[membersInRoom[0].participantUid]?.familyName ||
+                                membersInRoom[0].familyName ||
+                                membersInRoom[0].displayName
+                            : `${membersInRoom.length} membros`}
+                        </span>
+                      </div>
+                    )}
 
                     {isMyWatch && (
                       <p className="mt-1.5 text-[11px] text-[#e6c678]">
@@ -1753,17 +2045,29 @@ export function StreamingPage({
                   </p>
                 ) : (
                   <ul className="space-y-1.5">
-                    {roomViewers.map((v) => (
-                      <li
-                        key={v.viewerUid}
-                        className="flex items-center justify-between gap-2 text-xs text-[#d6cec0] py-1"
-                      >
-                        <span className="truncate">{v.viewerFamily || v.viewerName}</span>
-                        <span className="text-[11px] text-[#8f8574] whitespace-nowrap shrink-0">
-                          {getQualityMeta(v.preferredQuality).shortLabel}
-                        </span>
-                      </li>
-                    ))}
+                    {roomViewers.map((v) => {
+                      const viewerProfile = profiles[v.viewerUid];
+                      const viewerLabel =
+                        viewerProfile?.familyName || v.viewerFamily || v.viewerName;
+                      return (
+                        <li
+                          key={v.viewerUid}
+                          className="flex items-center justify-between gap-2 text-xs text-[#d6cec0] py-1"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <AvatarCircle
+                              src={viewerProfile?.avatarDataUrl || undefined}
+                              name={viewerLabel}
+                              size="xs"
+                            />
+                            <span className="truncate">{viewerLabel}</span>
+                          </div>
+                          <span className="text-[11px] text-[#8f8574] whitespace-nowrap shrink-0">
+                            {getQualityMeta(v.preferredQuality).shortLabel}
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -2027,6 +2331,76 @@ export function StreamingPage({
                 </div>
               )}
             </div>
+
+            {/* Active Profiles Inside Sala 1, Sala 2, Sala 3 */}
+            {canUseRooms && (
+              <div className="px-4 md:px-6 py-2.5 border-b border-[#c9a14a]/16 bg-[#0c0a08]">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <div className="flex items-center gap-1.5 text-xs text-[#a69c8c] shrink-0">
+                    <Users className="w-3.5 h-3.5 text-[#c9a14a]" />
+                    <span>Perfis na sala</span>
+                    <span className="tabular-nums text-[#e6c678]">
+                      {(roomPresenceByRoom[selectedRoomId] ?? []).length}
+                    </span>
+                  </div>
+
+                  {(roomPresenceByRoom[selectedRoomId] ?? []).length === 0 ? (
+                    <span className="text-xs text-[#7e7566]">
+                      Nenhum membro registrado nesta sala ainda. Clique na sala ao lado ou inicie uma transmissão para entrar.
+                    </span>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(roomPresenceByRoom[selectedRoomId] ?? []).map((member) => {
+                        const memberProfile = profiles[member.participantUid];
+                        const isSelf = Boolean(user && member.participantUid === user.uid);
+                        const avatarSrc =
+                          memberProfile?.avatarDataUrl ||
+                          (isSelf ? user?.photoURL || undefined : undefined);
+                        const label =
+                          memberProfile?.familyName ||
+                          member.familyName ||
+                          member.displayName ||
+                          'Membro';
+                        const isBroadcaster = member.role === 'broadcaster';
+
+                        return (
+                          <div
+                            key={member.participantUid}
+                            className={`flex items-center gap-2 px-2.5 py-1 border bg-[#120f0b] ${
+                              isBroadcaster
+                                ? 'border-[#c9a14a]/45'
+                                : isSelf
+                                  ? 'border-[#c9a14a]/30'
+                                  : 'border-[#c9a14a]/16'
+                            }`}
+                          >
+                            <AvatarCircle
+                              src={avatarSrc}
+                              name={label}
+                              size="xs"
+                              speaking={isBroadcaster}
+                            />
+                            <div className="min-w-0 leading-tight">
+                              <p className="text-xs font-medium text-[#f2ece1] truncate max-w-[140px]">
+                                {label}
+                                {isSelf ? ' (você)' : ''}
+                              </p>
+                              <p
+                                className={`text-[10px] truncate ${
+                                  isBroadcaster ? 'text-[#e6c678]' : 'text-[#8f8574]'
+                                }`}
+                              >
+                                {isBroadcaster ? 'Transmitindo' : 'Na sala'}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Video Stage Area */}
             <div

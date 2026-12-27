@@ -138,6 +138,16 @@ export interface AfkPresenceRecord {
   updatedAt?: Date | null;
 }
 
+export interface StreamingRoomPresenceRecord {
+  participantUid: string;
+  roomId: StreamingRoomId;
+  role: 'broadcaster' | 'viewer';
+  displayName: string;
+  familyName: string;
+  joinedAt?: Date | null;
+  updatedAt?: Date | null;
+}
+
 export interface UserProfileRecord {
   userId: string;
   displayName: string;
