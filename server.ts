@@ -91,12 +91,24 @@ interface RelayFrameEntry {
   seq: number;
   updatedAt: number;
   listeners: Set<express.Response>;
+  pollViewers: Map<string, number>;
 }
 
+const POLL_VIEWER_TTL_MS = 7_000;
 const relayStreams = new Map<string, RelayFrameEntry>();
 
 function relayKey(roomId: string, broadcasterUid: string): string {
   return `${roomId}:${broadcasterUid}`;
+}
+
+function countActiveViewers(entry: RelayFrameEntry): number {
+  const now = Date.now();
+  for (const [viewerId, ts] of entry.pollViewers.entries()) {
+    if (now - ts > POLL_VIEWER_TTL_MS) {
+      entry.pollViewers.delete(viewerId);
+    }
+  }
+  return entry.listeners.size + entry.pollViewers.size;
 }
 
 function sendSseEvent(res: express.Response, event: string, data: unknown): void {
@@ -110,8 +122,9 @@ function sendSseEvent(res: express.Response, event: string, data: unknown): void
 function cleanupStaleRelayStreams(): void {
   const now = Date.now();
   for (const [key, entry] of relayStreams.entries()) {
+    const activeViewers = countActiveViewers(entry);
     const expired = now - entry.updatedAt > RELAY_TTL_MS;
-    if (expired && entry.listeners.size === 0) {
+    if (expired && activeViewers === 0) {
       relayStreams.delete(key);
     } else if (expired) {
       for (const listener of entry.listeners) {
@@ -123,6 +136,7 @@ function cleanupStaleRelayStreams(): void {
         }
       }
       entry.listeners.clear();
+      entry.pollViewers.clear();
       relayStreams.delete(key);
     }
   }
@@ -205,6 +219,7 @@ app.post('/api/stream-relay/frame', (req, res) => {
       seq: 1,
       updatedAt: Date.now(),
       listeners: new Set(),
+      pollViewers: new Map(),
     };
     relayStreams.set(key, entry);
   } else {
@@ -232,7 +247,7 @@ app.post('/api/stream-relay/frame', (req, res) => {
     sendSseEvent(listener, 'frame', payload);
   }
 
-  res.json({ ok: true, relayViewers: entry.listeners.size, seq: entry.seq });
+  res.json({ ok: true, relayViewers: countActiveViewers(entry), seq: entry.seq });
 });
 
 app.get('/api/stream-relay/status', (req, res) => {
@@ -246,8 +261,72 @@ app.get('/api/stream-relay/status', (req, res) => {
   const entry = relayStreams.get(relayKey(roomId, broadcasterUid));
   res.setHeader('Cache-Control', 'no-store');
   res.json({
-    relayViewers: entry ? entry.listeners.size : 0,
+    relayViewers: entry ? countActiveViewers(entry) : 0,
     active: Boolean(entry && entry.frame && Date.now() - entry.updatedAt <= RELAY_TTL_MS),
+  });
+});
+
+app.get('/api/stream-relay/latest', (req, res) => {
+  const roomId = typeof req.query.roomId === 'string' ? req.query.roomId.trim() : '';
+  const broadcasterUid =
+    typeof req.query.broadcasterUid === 'string' ? req.query.broadcasterUid.trim() : '';
+  const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
+  const viewerId =
+    typeof req.query.viewerId === 'string' && SAFE_ID_RE.test(req.query.viewerId.trim())
+      ? req.query.viewerId.trim()
+      : 'anon';
+  const afterSeq = Number(req.query.afterSeq ?? 0) || 0;
+
+  if (!ALLOWED_RELAY_ROOMS.has(roomId) || !SAFE_ID_RE.test(broadcasterUid)) {
+    res.status(400).json({ ok: false });
+    return;
+  }
+
+  const key = relayKey(roomId, broadcasterUid);
+  let entry = relayStreams.get(key);
+  if (!entry) {
+    if (relayStreams.size >= MAX_RELAY_STREAMS) {
+      cleanupStaleRelayStreams();
+    }
+    entry = {
+      roomId,
+      broadcasterUid,
+      sessionId: sessionId || 'pending',
+      frame: '',
+      width: 0,
+      height: 0,
+      seq: 0,
+      updatedAt: Date.now(),
+      listeners: new Set(),
+      pollViewers: new Map(),
+    };
+    relayStreams.set(key, entry);
+  } else {
+    entry.updatedAt = Math.max(entry.updatedAt, Date.now());
+  }
+
+  entry.pollViewers.set(viewerId, Date.now());
+  res.setHeader('Cache-Control', 'no-store');
+
+  if (!entry.frame || (sessionId && entry.sessionId !== sessionId && entry.sessionId !== 'pending')) {
+    res.json({ ok: true, seq: entry.seq, unchanged: true, waiting: true });
+    return;
+  }
+
+  if (entry.seq <= afterSeq) {
+    res.json({ ok: true, seq: entry.seq, unchanged: true });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    unchanged: false,
+    sessionId: entry.sessionId,
+    frame: entry.frame,
+    width: entry.width,
+    height: entry.height,
+    seq: entry.seq,
+    ts: entry.updatedAt,
   });
 });
 
@@ -282,6 +361,7 @@ app.get('/api/stream-relay/events', (req, res) => {
       seq: 0,
       updatedAt: Date.now(),
       listeners: new Set(),
+      pollViewers: new Map(),
     };
     relayStreams.set(key, entry);
   } else {

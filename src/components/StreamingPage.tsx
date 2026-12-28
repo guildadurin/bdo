@@ -1271,7 +1271,8 @@ export function StreamingPage() {
                           onResolution={(w, h) => setLiveResolution({ w, h })}
                           className="w-full h-full object-contain bg-black"
                         />
-                      ) : focusedRemoteState?.state === 'connected' &&
+                      ) : focusedRemoteState?.mode === 'webrtc' &&
+                        focusedRemoteState?.state === 'connected' &&
                         focusedRemoteState.stream ? (
                         <VideoTrackView
                           stream={focusedRemoteState.stream}
@@ -1293,12 +1294,14 @@ export function StreamingPage() {
                           <Loader2 className="w-9 h-9 text-[#e6c678] animate-spin" />
                           <div>
                             <p className="text-sm font-semibold text-[#f2ece1]">
-                              Conectando à transmissão de{' '}
-                              {focusedParticipant?.familyName || 'jogador'}...
+                              {focusedRemoteState?.mode === 'relay'
+                                ? `Recebendo imagem de ${focusedParticipant?.familyName || 'jogador'} via Relay HD...`
+                                : `Conectando à transmissão de ${focusedParticipant?.familyName || 'jogador'}...`}
                             </p>
                             <p className="text-xs text-[#949ba4] mt-1">
-                              Tentando conexão direta em HD. Se a rede for restrita, o relay HTTPS
-                              entra automaticamente.
+                              {focusedRemoteState?.mode === 'relay'
+                                ? 'Rede diferente detectada. Aguardando o primeiro quadro do transmissor (alguns segundos).'
+                                : 'Tentando conexão direta em HD. Se a rede for restrita, o relay HTTPS ativa automaticamente.'}
                             </p>
                           </div>
                           {focusedParticipant && (

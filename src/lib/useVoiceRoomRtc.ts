@@ -220,6 +220,8 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
   const cameraInPeersRef = useRef<Map<string, PeerEntry>>(new Map());
   const relaySubsRef = useRef<Map<string, () => void>>(new Map());
   const watchTimersRef = useRef<Map<string, number>>(new Map());
+  const statsTimersRef = useRef<Map<string, number>>(new Map());
+  const verifiedWebRtcFramesRef = useRef<Set<string>>(new Set());
   const activeWatchedTargetsRef = useRef<Map<string, string>>(new Map());
   const processedSignalsRef = useRef<Set<string>>(new Set());
 
@@ -301,6 +303,14 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
     }
   };
 
+  const stopStatsMonitor = useCallback((broadcasterUid: string) => {
+    const t = statsTimersRef.current.get(broadcasterUid);
+    if (t !== undefined) {
+      window.clearInterval(t);
+      statsTimersRef.current.delete(broadcasterUid);
+    }
+  }, []);
+
   const clearWatchFallback = useCallback((broadcasterUid: string) => {
     const timer = watchTimersRef.current.get(broadcasterUid);
     if (timer !== undefined) {
@@ -314,11 +324,81 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
     }
   }, []);
 
+  const markWebRtcFrameVerified = useCallback(
+    (broadcasterUid: string, sessionId: string) => {
+      if (!activeWatchedTargetsRef.current.has(broadcasterUid)) return;
+      verifiedWebRtcFramesRef.current.add(broadcasterUid);
+      stopStatsMonitor(broadcasterUid);
+      clearWatchFallback(broadcasterUid);
+      setWatchedStreams((prev) => {
+        const current = prev[broadcasterUid];
+        if (!current) return prev;
+        if (current.state === 'connected' && current.mode === 'webrtc') return prev;
+        return {
+          ...prev,
+          [broadcasterUid]: {
+            ...current,
+            sessionId: sessionId || current.sessionId,
+            state: 'connected',
+            mode: 'webrtc',
+          },
+        };
+      });
+    },
+    [stopStatsMonitor, clearWatchFallback]
+  );
+
+  const startStatsMonitor = useCallback(
+    (broadcasterUid: string, sessionId: string, pc: RTCPeerConnection) => {
+      stopStatsMonitor(broadcasterUid);
+      const checkStats = async () => {
+        if (!activeWatchedTargetsRef.current.has(broadcasterUid)) {
+          stopStatsMonitor(broadcasterUid);
+          return;
+        }
+        try {
+          const stats = await pc.getStats();
+          let hasRealVideo = false;
+          stats.forEach((report) => {
+            if (report.type === 'inbound-rtp' && report.kind === 'video') {
+              const frames = Number((report as { framesDecoded?: number }).framesDecoded ?? 0);
+              const bytes = Number((report as { bytesReceived?: number }).bytesReceived ?? 0);
+              if (frames > 0 || bytes > 15_000) {
+                hasRealVideo = true;
+              }
+            }
+          });
+          if (hasRealVideo) {
+            markWebRtcFrameVerified(broadcasterUid, sessionId);
+          }
+        } catch {
+          // Peer may have closed
+        }
+      };
+      void checkStats();
+      const timer = window.setInterval(() => {
+        void checkStats();
+      }, 700);
+      statsTimersRef.current.set(broadcasterUid, timer);
+    },
+    [stopStatsMonitor, markWebRtcFrameVerified]
+  );
+
   const activateRelayFallback = useCallback(
     (broadcasterUid: string, sessionId: string) => {
       const roomId = joinedRoomRef.current;
       if (!roomId || relaySubsRef.current.has(broadcasterUid)) return;
       if (!activeWatchedTargetsRef.current.has(broadcasterUid)) return;
+
+      // Only skip fallback if WebRTC actually proved real decoded frames AND ICE is live
+      const activePc = screenInPeersRef.current.get(broadcasterUid)?.pc;
+      if (
+        verifiedWebRtcFramesRef.current.has(broadcasterUid) &&
+        activePc &&
+        (activePc.iceConnectionState === 'connected' || activePc.iceConnectionState === 'completed')
+      ) {
+        return;
+      }
 
       const timer = watchTimersRef.current.get(broadcasterUid);
       if (timer !== undefined) {
@@ -328,7 +408,6 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
 
       setWatchedStreams((prev) => {
         const existing = prev[broadcasterUid];
-        if (existing?.state === 'connected' && existing.stream) return prev;
         return {
           ...prev,
           [broadcasterUid]: {
@@ -351,7 +430,12 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         onFrame: (msg) => {
           setWatchedStreams((prev) => {
             const current = prev[broadcasterUid];
-            if (current && current.mode === 'webrtc' && current.state === 'connected') {
+            if (
+              current &&
+              current.mode === 'webrtc' &&
+              current.state === 'connected' &&
+              verifiedWebRtcFramesRef.current.has(broadcasterUid)
+            ) {
               return prev;
             }
             return {
@@ -370,7 +454,9 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
           });
         },
         onStopped: () => {
+          stopStatsMonitor(broadcasterUid);
           clearWatchFallback(broadcasterUid);
+          verifiedWebRtcFramesRef.current.delete(broadcasterUid);
           setWatchedStreams((prev) => {
             const next = { ...prev };
             delete next[broadcasterUid];
@@ -380,7 +466,7 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
       });
       relaySubsRef.current.set(broadcasterUid, unsub);
     },
-    [clearWatchFallback]
+    [clearWatchFallback, stopStatsMonitor]
   );
 
   const flushPendingIce = async (entry: PeerEntry) => {
@@ -643,6 +729,8 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
       if (!uid || !joinedRoomRef.current || broadcasterUid === uid) return;
       const effectiveSession = sessionId || 'default';
 
+      verifiedWebRtcFramesRef.current.delete(broadcasterUid);
+      stopStatsMonitor(broadcasterUid);
       clearWatchFallback(broadcasterUid);
       closePeerMapEntry(screenInPeersRef.current, broadcasterUid);
       activeWatchedTargetsRef.current.set(broadcasterUid, effectiveSession);
@@ -661,20 +749,23 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         },
       }));
 
-      // Auto-fallback to high-quality HTTPS WebP relay if direct P2P cannot connect within 11 seconds
+      // Auto-fallback to dual SSE + HTTPS polling WebP relay if real decoded video frames
+      // do not arrive within 6 seconds (prevents black screen on cross-network NATs)
       const timer = window.setTimeout(() => {
         activateRelayFallback(broadcasterUid, effectiveSession);
-      }, 11_000);
+      }, 6000);
       watchTimersRef.current.set(broadcasterUid, timer);
 
       await sendSignal(broadcasterUid, 'screen', effectiveSession, 'watch-request', {});
     },
-    [uid, clearWatchFallback, activateRelayFallback, sendSignal]
+    [uid, stopStatsMonitor, clearWatchFallback, activateRelayFallback, sendSignal]
   );
 
   const stopWatchingStream = useCallback(
     (broadcasterUid: string) => {
       activeWatchedTargetsRef.current.delete(broadcasterUid);
+      verifiedWebRtcFramesRef.current.delete(broadcasterUid);
+      stopStatsMonitor(broadcasterUid);
       clearWatchFallback(broadcasterUid);
       closePeerMapEntry(screenInPeersRef.current, broadcasterUid);
       setWatchedStreams((prev) => {
@@ -684,7 +775,7 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         return next;
       });
     },
-    [clearWatchFallback]
+    [stopStatsMonitor, clearWatchFallback]
   );
 
   const startScreenShare = useCallback(
@@ -1071,6 +1162,9 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
 
       for (const timer of watchTimersRef.current.values()) window.clearTimeout(timer);
       watchTimersRef.current.clear();
+      for (const timer of statsTimersRef.current.values()) window.clearInterval(timer);
+      statsTimersRef.current.clear();
+      verifiedWebRtcFramesRef.current.clear();
       for (const unsub of relaySubsRef.current.values()) unsub();
       relaySubsRef.current.clear();
       activeWatchedTargetsRef.current.clear();
@@ -1255,20 +1349,34 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
 
               pc.ontrack = (ev) => {
                 const remoteStream = ev.streams[0] ?? new MediaStream([ev.track]);
-                clearWatchFallback(fromUid);
-                setWatchedStreams((prev) => ({
-                  ...prev,
-                  [fromUid]: {
-                    broadcasterUid: fromUid,
-                    sessionId: entry.sessionId,
-                    state: 'connected',
-                    mode: 'webrtc',
-                    stream: remoteStream,
-                    relayFrame: null,
-                    relayWidth: 0,
-                    relayHeight: 0,
-                  },
-                }));
+                // Do NOT clear fallback or mark connected here — ontrack fires before ICE connects!
+                // Wait until pc.getStats() proves real decoded video frames are flowing.
+                setWatchedStreams((prev) => {
+                  const current = prev[fromUid];
+                  const alreadyVerified = verifiedWebRtcFramesRef.current.has(fromUid);
+                  return {
+                    ...prev,
+                    [fromUid]: {
+                      broadcasterUid: fromUid,
+                      sessionId: entry.sessionId,
+                      state: alreadyVerified
+                        ? 'connected'
+                        : current?.mode === 'relay'
+                          ? 'relay'
+                          : 'connecting',
+                      mode: alreadyVerified
+                        ? 'webrtc'
+                        : current?.mode === 'relay'
+                          ? 'relay'
+                          : 'webrtc',
+                      stream: remoteStream,
+                      relayFrame: current?.relayFrame ?? null,
+                      relayWidth: current?.relayWidth ?? 0,
+                      relayHeight: current?.relayHeight ?? 0,
+                    },
+                  };
+                });
+                startStatsMonitor(fromUid, entry.sessionId, pc);
               };
 
               pc.onicecandidate = (ev) => {
@@ -1279,16 +1387,12 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
 
               pc.oniceconnectionstatechange = () => {
                 if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-                  clearWatchFallback(fromUid);
-                  setWatchedStreams((prev) => {
-                    const current = prev[fromUid];
-                    if (!current) return prev;
-                    return {
-                      ...prev,
-                      [fromUid]: { ...current, state: 'connected', mode: 'webrtc' },
-                    };
-                  });
-                } else if (pc.iceConnectionState === 'failed') {
+                  startStatsMonitor(fromUid, entry.sessionId, pc);
+                } else if (
+                  pc.iceConnectionState === 'failed' ||
+                  (pc.iceConnectionState === 'disconnected' &&
+                    !verifiedWebRtcFramesRef.current.has(fromUid))
+                ) {
                   activateRelayFallback(fromUid, entry.sessionId);
                 }
               };
@@ -1492,6 +1596,7 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
     sendCameraOfferToViewer,
     stopWatchingStream,
     clearWatchFallback,
+    startStatsMonitor,
     activateRelayFallback,
     ensureVoicePeer,
   ]);
