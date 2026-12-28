@@ -22,8 +22,9 @@ interface StreamSettingsModalProps {
 
 const RESOLUTIONS: { id: StreamResolution; label: string; hint: string }[] = [
   { id: '480p', label: '480p', hint: 'Econômico' },
-  { id: '720p', label: '720p', hint: 'Recomendado' },
-  { id: '1080p', label: '1080p', hint: 'Alta nitidez' },
+  { id: '720p', label: '720p', hint: 'HD' },
+  { id: '1080p', label: '1080p', hint: 'Full HD' },
+  { id: '1440p', label: '1440p', hint: 'Ultra HD' },
   { id: 'source', label: 'Fonte', hint: 'Nativo' },
 ];
 
@@ -184,7 +185,7 @@ export function StreamSettingsModal({
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-[#b5bac1]">
                       Resolução
                     </p>
-                    <div className="grid grid-cols-4 gap-2">
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                       {RESOLUTIONS.map((opt) => {
                         const active = streamSettings.resolution === opt.id;
                         return (

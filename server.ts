@@ -78,7 +78,7 @@ const ALLOWED_RELAY_ROOMS = new Set(['sala-1', 'sala-2', 'sala-3', 'auditorio', 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const VALID_FRAME_RE = /^data:image\/(jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 const MAX_RELAY_STREAMS = 24;
-const MAX_FRAME_LEN = 320_000;
+const MAX_FRAME_LEN = 900_000;
 const RELAY_TTL_MS = 20_000;
 
 interface RelayFrameEntry {
@@ -162,7 +162,7 @@ app.get('/api/rtc-config', (_req, res) => {
   res.json({ iceServers, hasTurn });
 });
 
-app.use('/api/stream-relay', express.json({ limit: '450kb' }));
+app.use('/api/stream-relay', express.json({ limit: '1.2mb' }));
 
 app.post('/api/stream-relay/frame', (req, res) => {
   const body = req.body as Record<string, unknown> | undefined;
@@ -170,8 +170,8 @@ app.post('/api/stream-relay/frame', (req, res) => {
   const broadcasterUid = typeof body?.broadcasterUid === 'string' ? body.broadcasterUid.trim() : '';
   const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
   const frame = typeof body?.frame === 'string' ? body.frame.trim() : '';
-  const width = Math.min(1920, Math.max(16, Number(body?.width ?? 0) || 640));
-  const height = Math.min(1080, Math.max(16, Number(body?.height ?? 0) || 360));
+  const width = Math.min(2560, Math.max(16, Number(body?.width ?? 0) || 1280));
+  const height = Math.min(1440, Math.max(16, Number(body?.height ?? 0) || 720));
 
   if (
     !ALLOWED_RELAY_ROOMS.has(roomId) ||

@@ -17,6 +17,7 @@ import { startRelayBroadcaster, subscribeRelayStream } from './streamRelayClient
 import {
   fetchRtcConfig,
   formatStreamQualityLabel,
+  getMinStreamBitrate,
   getResolutionDimensions,
   getStreamBitrate,
   makeParticipantDocId,
@@ -64,6 +65,105 @@ interface PeerEntry {
 }
 
 const MAX_SIGNAL_PAYLOAD = 27_500;
+
+function preferSharpVideoCodecs(pc: RTCPeerConnection, track: MediaStreamTrack): void {
+  if (typeof RTCRtpSender.getCapabilities !== 'function') return;
+  const caps = RTCRtpSender.getCapabilities('video');
+  if (!caps?.codecs?.length) return;
+
+  const transceiver = pc.getTransceivers().find((t) => t.sender?.track === track);
+  if (!transceiver || typeof transceiver.setCodecPreferences !== 'function') return;
+
+  const rankMime = (mime: string): number => {
+    const m = mime.toLowerCase();
+    if (m === 'video/vp9') return 0;
+    if (m === 'video/h264') return 1;
+    if (m === 'video/av1') return 2;
+    if (m === 'video/vp8') return 3;
+    return 4;
+  };
+
+  const sorted = [...caps.codecs].sort((a, b) => rankMime(a.mimeType) - rankMime(b.mimeType));
+  try {
+    transceiver.setCodecPreferences(sorted);
+  } catch {
+    // Ignore unsupported codec preferences
+  }
+}
+
+function boostVideoSdpBitrate(sdp: string, maxBps: number, minBps: number): string {
+  const maxKbps = Math.max(600, Math.round(maxBps / 1000));
+  const minKbps = Math.max(300, Math.round(minBps / 1000));
+  const startKbps = Math.max(minKbps, Math.round(maxKbps * 0.65));
+
+  const lines = sdp.split('\r\n');
+  const out: string[] = [];
+  let inVideo = false;
+  let insertedBandwidth = false;
+  const videoPayloadTypes = new Set<string>();
+
+  for (const line of lines) {
+    if (line.startsWith('m=video ')) {
+      inVideo = true;
+      insertedBandwidth = false;
+      const parts = line.split(' ');
+      parts.slice(3).forEach((pt) => {
+        if (/^\d+$/.test(pt)) videoPayloadTypes.add(pt);
+      });
+      out.push(line);
+      continue;
+    }
+    if (line.startsWith('m=')) {
+      inVideo = false;
+      out.push(line);
+      continue;
+    }
+
+    if (inVideo && (line.startsWith('b=AS:') || line.startsWith('b=TIAS:'))) {
+      continue;
+    }
+
+    if (inVideo && line.startsWith('c=IN ') && !insertedBandwidth) {
+      out.push(line);
+      out.push(`b=AS:${maxKbps}`);
+      out.push(`b=TIAS:${Math.round(maxKbps * 1000)}`);
+      insertedBandwidth = true;
+      continue;
+    }
+
+    if (inVideo && line.startsWith('a=fmtp:')) {
+      const match = /^a=fmtp:(\d+)\s+(.*)$/.exec(line);
+      if (match && videoPayloadTypes.has(match[1])) {
+        const pt = match[1];
+        const params = match[2];
+        // Avoid injecting into RTX/FEC lines (apt=...)
+        if (!params.includes('apt=')) {
+          const filtered = params
+            .split(';')
+            .map((p) => p.trim())
+            .filter(
+              (p) =>
+                p &&
+                !p.startsWith('x-google-min-bitrate=') &&
+                !p.startsWith('x-google-max-bitrate=') &&
+                !p.startsWith('x-google-start-bitrate=')
+            );
+          filtered.push(
+            `x-google-min-bitrate=${minKbps}`,
+            `x-google-start-bitrate=${startKbps}`,
+            `x-google-max-bitrate=${maxKbps}`
+          );
+          out.push(`a=fmtp:${pt} ${filtered.join(';')}`);
+          continue;
+        }
+      }
+    }
+
+    out.push(line);
+  }
+
+  return out.join('\r\n');
+}
 
 export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
   const {
@@ -417,13 +517,24 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         }
         const sender = pc.addTrack(track, stream);
         if (track.kind === 'video' && settings) {
+          preferSharpVideoCodecs(pc, track);
           try {
             const params = sender.getParameters();
             if (!params.encodings || params.encodings.length === 0) {
               params.encodings = [{}];
             }
-            params.encodings[0].maxBitrate = getStreamBitrate(settings);
-            params.encodings[0].maxFramerate = settings.fps;
+            const enc = params.encodings[0] as RTCRtpEncodingParameters & {
+              priority?: string;
+              networkPriority?: string;
+            };
+            enc.maxBitrate = getStreamBitrate(settings);
+            enc.maxFramerate = settings.fps;
+            enc.scaleResolutionDownBy = 1.0;
+            enc.priority = 'high';
+            enc.networkPriority = 'high';
+            (
+              params as RTCRtpSendParameters & { degradationPreference?: string }
+            ).degradationPreference = 'maintain-resolution';
             await sender.setParameters(params);
           } catch {
             // Browser rejected custom sender params
@@ -456,11 +567,27 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
       };
 
       try {
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
+        const rawOffer = await pc.createOffer();
+        let chosenSdp = rawOffer.sdp ?? '';
+        if (settings && chosenSdp) {
+          const boosted = boostVideoSdpBitrate(
+            chosenSdp,
+            getStreamBitrate(settings),
+            getMinStreamBitrate(settings)
+          );
+          try {
+            await pc.setLocalDescription({ type: rawOffer.type, sdp: boosted });
+            chosenSdp = boosted;
+          } catch {
+            await pc.setLocalDescription(rawOffer);
+            chosenSdp = rawOffer.sdp ?? '';
+          }
+        } else {
+          await pc.setLocalDescription(rawOffer);
+        }
         await sendSignal(viewerUid, 'screen', sessionId, 'offer', {
-          sdp: offer.sdp,
-          type: offer.type,
+          sdp: pc.localDescription?.sdp ?? chosenSdp,
+          type: rawOffer.type,
         });
       } catch {
         closePeerMapEntry(screenOutPeersRef.current, viewerUid);
@@ -534,10 +661,10 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         },
       }));
 
-      // Auto-fallback to HTTPS SSE relay if direct P2P cannot connect within 7 seconds
+      // Auto-fallback to high-quality HTTPS WebP relay if direct P2P cannot connect within 11 seconds
       const timer = window.setTimeout(() => {
         activateRelayFallback(broadcasterUid, effectiveSession);
-      }, 7000);
+      }, 11_000);
       watchTimersRef.current.set(broadcasterUid, timer);
 
       await sendSignal(broadcasterUid, 'screen', effectiveSession, 'watch-request', {});
@@ -580,7 +707,8 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         ...(dims.width ? { width: { ideal: dims.width, max: dims.width } } : {}),
         ...(dims.height ? { height: { ideal: dims.height, max: dims.height } } : {}),
         frameRate: { ideal: settings.fps, max: settings.fps },
-      };
+        ...(settings.resolution === 'source' ? { resizeMode: 'none' } : {}),
+      } as MediaTrackConstraints;
 
       let stream: MediaStream;
       try {

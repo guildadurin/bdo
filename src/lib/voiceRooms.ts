@@ -4,7 +4,7 @@ export type VoiceRoomId = 'sala-1' | 'sala-2' | 'sala-3' | 'auditorio' | 'afk';
 export type TextChannelId = 'geral' | 'node-war' | 'organizacao-pt';
 export type StreamingChannelId = TextChannelId | VoiceRoomId;
 
-export type StreamResolution = '480p' | '720p' | '1080p' | 'source';
+export type StreamResolution = '480p' | '720p' | '1080p' | '1440p' | 'source';
 export type StreamFps = 15 | 30 | 60;
 export type StreamProfile = 'motion' | 'detail';
 
@@ -128,9 +128,9 @@ export const TEXT_CHANNELS: TextChannelDefinition[] = [
 ];
 
 export const DEFAULT_STREAM_SETTINGS: StreamSettings = {
-  resolution: '720p',
+  resolution: '1080p',
   fps: 30,
-  profile: 'motion',
+  profile: 'detail',
   includeAudio: true,
 };
 
@@ -142,7 +142,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   autoGainControl: true,
 };
 
-export const STREAM_SETTINGS_STORAGE_KEY = 'durin_stream_settings_v1';
+export const STREAM_SETTINGS_STORAGE_KEY = 'durin_stream_settings_v2';
 export const AUDIO_SETTINGS_STORAGE_KEY = 'durin_audio_settings_v1';
 
 export const VOICE_HEARTBEAT_MS = 14_000;
@@ -168,6 +168,8 @@ export function getResolutionDimensions(
       return { width: 1280, height: 720 };
     case '1080p':
       return { width: 1920, height: 1080 };
+    case '1440p':
+      return { width: 2560, height: 1440 };
     case 'source':
     default:
       return {};
@@ -176,15 +178,21 @@ export function getResolutionDimensions(
 
 export function getStreamBitrate(settings: StreamSettings): number {
   const base =
-    settings.resolution === '1080p'
-      ? 3_200_000
-      : settings.resolution === '720p'
-        ? 1_900_000
-        : settings.resolution === '480p'
-          ? 900_000
-          : 2_600_000;
-  const fpsFactor = settings.fps === 60 ? 1.35 : settings.fps === 15 ? 0.65 : 1;
+    settings.resolution === '1440p'
+      ? 12_000_000
+      : settings.resolution === '1080p'
+        ? 8_000_000
+        : settings.resolution === '720p'
+          ? 4_200_000
+          : settings.resolution === '480p'
+            ? 1_600_000
+            : 10_000_000;
+  const fpsFactor = settings.fps === 60 ? 1.35 : settings.fps === 15 ? 0.72 : 1;
   return Math.round(base * fpsFactor);
+}
+
+export function getMinStreamBitrate(settings: StreamSettings): number {
+  return Math.max(600_000, Math.round(getStreamBitrate(settings) * 0.42));
 }
 
 export function formatStreamQualityLabel(settings: StreamSettings): string {
@@ -199,11 +207,12 @@ export function loadStoredStreamSettings(): StreamSettings {
     const parsed = JSON.parse(raw) as Partial<StreamSettings>;
     return {
       resolution:
-        parsed.resolution && ['480p', '720p', '1080p', 'source'].includes(parsed.resolution)
+        parsed.resolution &&
+        ['480p', '720p', '1080p', '1440p', 'source'].includes(parsed.resolution)
           ? parsed.resolution
-          : '720p',
+          : '1080p',
       fps: parsed.fps && [15, 30, 60].includes(parsed.fps) ? parsed.fps : 30,
-      profile: parsed.profile === 'detail' ? 'detail' : 'motion',
+      profile: parsed.profile === 'motion' ? 'motion' : 'detail',
       includeAudio: typeof parsed.includeAudio === 'boolean' ? parsed.includeAudio : true,
     };
   } catch {

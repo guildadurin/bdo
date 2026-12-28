@@ -80,12 +80,14 @@ function VideoTrackView({
   volume = 1,
   className = '',
   videoRefExternal,
+  onResolution,
 }: {
   stream: MediaStream | null;
   muted: boolean;
   volume?: number;
   className?: string;
   videoRefExternal?: React.RefObject<HTMLVideoElement | null>;
+  onResolution?: (width: number, height: number) => void;
 }) {
   const internalRef = useRef<HTMLVideoElement | null>(null);
   const ref = videoRefExternal ?? internalRef;
@@ -107,6 +109,23 @@ function VideoTrackView({
     el.muted = muted;
     el.volume = Math.min(1, Math.max(0, volume));
   }, [muted, volume, ref]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !onResolution) return;
+    const report = () => {
+      if (el.videoWidth > 0 && el.videoHeight > 0) {
+        onResolution(el.videoWidth, el.videoHeight);
+      }
+    };
+    report();
+    el.addEventListener('loadedmetadata', report);
+    el.addEventListener('resize', report);
+    return () => {
+      el.removeEventListener('loadedmetadata', report);
+      el.removeEventListener('resize', report);
+    };
+  }, [ref, onResolution, stream]);
 
   return (
     <video
@@ -185,8 +204,13 @@ export function StreamingPage() {
   // Stream viewer audio controls
   const [streamVolume, setStreamVolume] = useState(0.85);
   const [streamMuted, setStreamMuted] = useState(false);
+  const [liveResolution, setLiveResolution] = useState<{ w: number; h: number } | null>(null);
   const stageVideoRef = useRef<HTMLVideoElement | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setLiveResolution(null);
+  }, [focusedBroadcasterUid]);
 
   // Notice toast
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -1238,12 +1262,13 @@ export function StreamingPage() {
                 {focusedBroadcasterUid ? (
                   /* FOCUSED THEATER STREAM VIEW */
                   <>
-                    <div className="relative flex-1 min-h-[300px] bg-black rounded-xl overflow-hidden border border-[#c9a14a]/25 flex items-center justify-center group">
+                    <div className="relative flex-1 min-h-[340px] bg-black rounded-xl overflow-hidden border border-[#c9a14a]/25 flex items-center justify-center group">
                       {isWatchingSelf ? (
                         <VideoTrackView
                           stream={rtc.localScreenStream}
                           muted
                           videoRefExternal={stageVideoRef}
+                          onResolution={(w, h) => setLiveResolution({ w, h })}
                           className="w-full h-full object-contain bg-black"
                         />
                       ) : focusedRemoteState?.state === 'connected' &&
@@ -1253,6 +1278,7 @@ export function StreamingPage() {
                           muted={streamMuted || rtc.deafened}
                           volume={streamVolume}
                           videoRefExternal={stageVideoRef}
+                          onResolution={(w, h) => setLiveResolution({ w, h })}
                           className="w-full h-full object-contain bg-black"
                         />
                       ) : focusedRemoteState?.mode === 'relay' &&
@@ -1314,9 +1340,21 @@ export function StreamingPage() {
                                 ? 'HD + Relay'
                                 : 'Direto (HD)'
                               : focusedRemoteState?.mode === 'relay'
-                                ? 'Relay (rede restrita)'
+                                ? 'Relay HD (WebP)'
                                 : 'Direto (HD)'}
                           </span>
+                          {(focusedRemoteState?.mode === 'relay' &&
+                            focusedRemoteState.relayWidth > 0) ||
+                          liveResolution ? (
+                            <span className="px-2 py-0.5 rounded bg-black/70 text-[10px] font-mono text-[#7de5a4] backdrop-blur-sm tabular-nums">
+                              {focusedRemoteState?.mode === 'relay' &&
+                              focusedRemoteState.relayWidth > 0
+                                ? `${focusedRemoteState.relayWidth}×${focusedRemoteState.relayHeight}`
+                                : liveResolution
+                                  ? `${liveResolution.w}×${liveResolution.h}`
+                                  : ''}
+                            </span>
+                          ) : null}
                         </div>
                       </div>
 
