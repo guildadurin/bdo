@@ -753,9 +753,43 @@ service cloud.firestore {
       data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 80 &&
       data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
       data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128 &&
-      data.type is string && data.type in ['watch-request', 'offer', 'answer', 'ice', 'stop', 'ice-restart'] &&
+      data.type is string && data.type in ['watch-request', 'offer', 'answer', 'ice', 'stop', 'ice-restart', 'relay-request', 'relay-keepalive', 'relay-stop'] &&
       data.payload is string && data.payload.size() <= 28000 &&
       data.createdAt is timestamp;
+    }
+
+    function isValidVoiceStreamFrame(data) {
+      return data.keys().hasAll([
+        'roomId',
+        'broadcasterUid',
+        'sessionId',
+        'frame',
+        'width',
+        'height',
+        'seq',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'roomId',
+        'broadcasterUid',
+        'sessionId',
+        'frame',
+        'width',
+        'height',
+        'seq',
+        'updatedAt'
+      ]) &&
+      isValidVoiceRoomId(data.roomId) &&
+      data.broadcasterUid is string && data.broadcasterUid.size() >= 1 && data.broadcasterUid.size() <= 128 &&
+      data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 80 &&
+      data.frame is string &&
+      data.frame.size() >= 64 &&
+      data.frame.size() <= 420000 &&
+      data.frame.matches('^data:image/(webp|jpeg);base64,[A-Za-z0-9+/=]+$') &&
+      data.width is int && data.width >= 16 && data.width <= 1920 &&
+      data.height is int && data.height >= 16 && data.height <= 1080 &&
+      data.seq is int && data.seq >= 1 && data.seq <= 100000000 &&
+      data.updatedAt is timestamp;
     }
 
     function isValidVoiceMessage(data) {
@@ -1361,6 +1395,34 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isValidId(messageId) && isVerifiedUser() && (
         existing().authorUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /voiceStreamFrames/{frameDocId} {
+      allow get: if isValidId(frameDocId) && isVerifiedUser() && (resource == null || isValidVoiceRoomId(existing().roomId));
+      allow list: if isVerifiedUser() && isValidVoiceRoomId(resource.data.roomId);
+      allow create: if isVerifiedUser() &&
+        isValidId(frameDocId) &&
+        isValidVoiceStreamFrame(incoming()) &&
+        incoming().broadcasterUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(frameDocId) &&
+        isValidVoiceStreamFrame(incoming()) &&
+        incoming().broadcasterUid == existing().broadcasterUid &&
+        incoming().roomId == existing().roomId &&
+        incoming().broadcasterUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'sessionId',
+          'frame',
+          'width',
+          'height',
+          'seq',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(frameDocId) && isVerifiedUser() && (
+        existing().broadcasterUid == request.auth.uid || isAdmin()
       );
     }
   }

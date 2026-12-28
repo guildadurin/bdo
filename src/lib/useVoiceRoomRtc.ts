@@ -13,6 +13,11 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { db } from './firebase';
 import { type MemberRank } from './guildData';
+import {
+  startFirestoreRelayBroadcaster,
+  subscribeFirestoreRelayStream,
+  type FirestoreRelayBroadcasterHandle,
+} from './firestoreStreamRelay';
 import { startRelayBroadcaster, subscribeRelayStream } from './streamRelayClient';
 import {
   fetchRtcConfig,
@@ -36,6 +41,7 @@ export interface WatchedStreamState {
   sessionId: string;
   state: WatchConnectionState;
   mode: 'webrtc' | 'relay';
+  relaySource?: 'http' | 'cloud';
   stream: MediaStream | null;
   relayFrame: string | null;
   relayWidth: number;
@@ -189,7 +195,9 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
   const [localScreenSessionId, setLocalScreenSessionId] = useState<string | null>(null);
   const [localScreenQuality, setLocalScreenQuality] = useState<string>('');
   const [localScreenHasAudio, setLocalScreenHasAudio] = useState(false);
-  const [relayServing, setRelayServing] = useState(false);
+  const [httpRelayServing, setHttpRelayServing] = useState(false);
+  const [cloudRelayServing, setCloudRelayServing] = useState(false);
+  const relayServing = httpRelayServing || cloudRelayServing;
   const [hasTurnServer, setHasTurnServer] = useState(false);
   const [remoteVoiceStreams, setRemoteVoiceStreams] = useState<Record<string, MediaStream>>({});
   const [remoteCameraStreams, setRemoteCameraStreams] = useState<Record<string, MediaStream>>({});
@@ -204,6 +212,12 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
   const localCameraStreamRef = useRef<MediaStream | null>(null);
   const localCameraSessionRef = useRef<string | null>(null);
   const stopRelayBroadcastRef = useRef<(() => void) | null>(null);
+  const firestoreRelayHandleRef = useRef<FirestoreRelayBroadcasterHandle | null>(null);
+  const firestoreRelayViewersRef = useRef<Map<string, number>>(new Map());
+  const httpRelayServingRef = useRef(httpRelayServing);
+  httpRelayServingRef.current = httpRelayServing;
+  const cloudRelayServingRef = useRef(cloudRelayServing);
+  cloudRelayServingRef.current = cloudRelayServing;
 
   const rtcConfigRef = useRef<RTCConfiguration>({
     iceServers: [
@@ -219,6 +233,14 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
   const cameraOutPeersRef = useRef<Map<string, PeerEntry>>(new Map());
   const cameraInPeersRef = useRef<Map<string, PeerEntry>>(new Map());
   const relaySubsRef = useRef<Map<string, () => void>>(new Map());
+  const firestoreRelaySubsRef = useRef<Map<string, () => void>>(new Map());
+  const relayKeepaliveTimersRef = useRef<Map<string, number>>(new Map());
+  const lastHttpRelayFrameAtRef = useRef<Map<string, number>>(new Map());
+  const pendingWatchRef = useRef<{
+    broadcasterUid: string;
+    sessionId: string;
+    roomId?: VoiceRoomId;
+  } | null>(null);
   const watchTimersRef = useRef<Map<string, number>>(new Map());
   const statsTimersRef = useRef<Map<string, number>>(new Map());
   const verifiedWebRtcFramesRef = useRef<Set<string>>(new Set());
@@ -255,10 +277,20 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
       toUid: string,
       channelKind: 'screen' | 'voice' | 'camera',
       sessionId: string,
-      type: 'watch-request' | 'offer' | 'answer' | 'ice' | 'stop' | 'ice-restart',
-      payloadObj: unknown
+      type:
+        | 'watch-request'
+        | 'offer'
+        | 'answer'
+        | 'ice'
+        | 'stop'
+        | 'ice-restart'
+        | 'relay-request'
+        | 'relay-keepalive'
+        | 'relay-stop',
+      payloadObj: unknown,
+      roomIdOverride?: VoiceRoomId
     ) => {
-      const roomId = joinedRoomRef.current;
+      const roomId = roomIdOverride ?? joinedRoomRef.current;
       if (!uid || !isVerified || !roomId || !toUid || toUid === uid) return;
       const payload = JSON.stringify(payloadObj ?? {});
       if (payload.length > MAX_SIGNAL_PAYLOAD) return;
@@ -311,18 +343,37 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
     }
   }, []);
 
-  const clearWatchFallback = useCallback((broadcasterUid: string) => {
-    const timer = watchTimersRef.current.get(broadcasterUid);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      watchTimersRef.current.delete(broadcasterUid);
-    }
-    const unsub = relaySubsRef.current.get(broadcasterUid);
-    if (unsub) {
-      unsub();
-      relaySubsRef.current.delete(broadcasterUid);
-    }
-  }, []);
+  const clearWatchFallback = useCallback(
+    (broadcasterUid: string, sendRelayStop = true) => {
+      const timer = watchTimersRef.current.get(broadcasterUid);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        watchTimersRef.current.delete(broadcasterUid);
+      }
+      const unsub = relaySubsRef.current.get(broadcasterUid);
+      if (unsub) {
+        unsub();
+        relaySubsRef.current.delete(broadcasterUid);
+      }
+      const cloudUnsub = firestoreRelaySubsRef.current.get(broadcasterUid);
+      const hadCloudRelay = Boolean(cloudUnsub);
+      if (cloudUnsub) {
+        cloudUnsub();
+        firestoreRelaySubsRef.current.delete(broadcasterUid);
+      }
+      const keepalive = relayKeepaliveTimersRef.current.get(broadcasterUid);
+      if (keepalive !== undefined) {
+        window.clearInterval(keepalive);
+        relayKeepaliveTimersRef.current.delete(broadcasterUid);
+      }
+      lastHttpRelayFrameAtRef.current.delete(broadcasterUid);
+      if (sendRelayStop && hadCloudRelay) {
+        const sessionId = activeWatchedTargetsRef.current.get(broadcasterUid) || 'default';
+        void sendSignal(broadcasterUid, 'screen', sessionId, 'relay-stop', {});
+      }
+    },
+    [sendSignal]
+  );
 
   const markWebRtcFrameVerified = useCallback(
     (broadcasterUid: string, sessionId: string) => {
@@ -387,7 +438,13 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
   const activateRelayFallback = useCallback(
     (broadcasterUid: string, sessionId: string) => {
       const roomId = joinedRoomRef.current;
-      if (!roomId || relaySubsRef.current.has(broadcasterUid)) return;
+      if (
+        !roomId ||
+        relaySubsRef.current.has(broadcasterUid) ||
+        firestoreRelaySubsRef.current.has(broadcasterUid)
+      ) {
+        return;
+      }
       if (!activeWatchedTargetsRef.current.has(broadcasterUid)) return;
 
       // Only skip fallback if WebRTC actually proved real decoded frames AND ICE is live
@@ -415,6 +472,7 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
             sessionId,
             state: 'relay',
             mode: 'relay',
+            relaySource: existing?.relaySource ?? 'cloud',
             stream: existing?.stream ?? null,
             relayFrame: existing?.relayFrame ?? null,
             relayWidth: existing?.relayWidth ?? 0,
@@ -423,39 +481,53 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         };
       });
 
-      const unsub = subscribeRelayStream({
+      const applyRelayFrame = (
+        msg: { sessionId: string; frame: string; width: number; height: number },
+        source: 'http' | 'cloud'
+      ) => {
+        if (source === 'http') {
+          lastHttpRelayFrameAtRef.current.set(broadcasterUid, Date.now());
+        } else {
+          // Prefer faster same-instance HTTPS relay frames whenever actively flowing
+          const lastHttpAt = lastHttpRelayFrameAtRef.current.get(broadcasterUid) ?? 0;
+          if (Date.now() - lastHttpAt < 2500) return;
+        }
+        setWatchedStreams((prev) => {
+          const current = prev[broadcasterUid];
+          if (
+            current &&
+            current.mode === 'webrtc' &&
+            current.state === 'connected' &&
+            verifiedWebRtcFramesRef.current.has(broadcasterUid)
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [broadcasterUid]: {
+              broadcasterUid,
+              sessionId: msg.sessionId || sessionId,
+              state: 'relay',
+              mode: 'relay',
+              relaySource: source,
+              stream: current?.stream ?? null,
+              relayFrame: msg.frame,
+              relayWidth: msg.width,
+              relayHeight: msg.height,
+            },
+          };
+        });
+      };
+
+      // 1. Fast same-instance HTTPS SSE + polling relay
+      const httpUnsub = subscribeRelayStream({
         roomId,
         broadcasterUid,
         sessionId,
-        onFrame: (msg) => {
-          setWatchedStreams((prev) => {
-            const current = prev[broadcasterUid];
-            if (
-              current &&
-              current.mode === 'webrtc' &&
-              current.state === 'connected' &&
-              verifiedWebRtcFramesRef.current.has(broadcasterUid)
-            ) {
-              return prev;
-            }
-            return {
-              ...prev,
-              [broadcasterUid]: {
-                broadcasterUid,
-                sessionId: msg.sessionId || sessionId,
-                state: 'relay',
-                mode: 'relay',
-                stream: current?.stream ?? null,
-                relayFrame: msg.frame,
-                relayWidth: msg.width,
-                relayHeight: msg.height,
-              },
-            };
-          });
-        },
+        onFrame: (msg) => applyRelayFrame(msg, 'http'),
         onStopped: () => {
           stopStatsMonitor(broadcasterUid);
-          clearWatchFallback(broadcasterUid);
+          clearWatchFallback(broadcasterUid, false);
           verifiedWebRtcFramesRef.current.delete(broadcasterUid);
           setWatchedStreams((prev) => {
             const next = { ...prev };
@@ -464,9 +536,33 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
           });
         },
       });
-      relaySubsRef.current.set(broadcasterUid, unsub);
+      relaySubsRef.current.set(broadcasterUid, httpUnsub);
+
+      // 2. Universal Firestore cloud relay (bridges ais-dev <-> ais-pre & different container instances)
+      const cloudUnsub = subscribeFirestoreRelayStream({
+        roomId,
+        broadcasterUid,
+        sessionId,
+        onFrame: (msg) => applyRelayFrame(msg, 'cloud'),
+      });
+      firestoreRelaySubsRef.current.set(broadcasterUid, cloudUnsub);
+
+      // Request broadcaster to start pushing frames into shared Firestore doc immediately
+      void sendSignal(broadcasterUid, 'screen', sessionId, 'relay-request', {});
+      const keepaliveTimer = window.setInterval(() => {
+        if (
+          !activeWatchedTargetsRef.current.has(broadcasterUid) ||
+          verifiedWebRtcFramesRef.current.has(broadcasterUid)
+        ) {
+          window.clearInterval(keepaliveTimer);
+          relayKeepaliveTimersRef.current.delete(broadcasterUid);
+          return;
+        }
+        void sendSignal(broadcasterUid, 'screen', sessionId, 'relay-keepalive', {});
+      }, 6000);
+      relayKeepaliveTimersRef.current.set(broadcasterUid, keepaliveTimer);
     },
-    [clearWatchFallback, stopStatsMonitor]
+    [clearWatchFallback, stopStatsMonitor, sendSignal]
   );
 
   const flushPendingIce = async (entry: PeerEntry) => {
@@ -504,7 +600,7 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
           streamAudio: Boolean(
             localScreenStreamRef.current?.getAudioTracks().length
           ),
-          transportMode: relayServing ? 'relay' : 'webrtc',
+          transportMode: httpRelayServingRef.current || cloudRelayServingRef.current ? 'relay' : 'webrtc',
           lastSeen: serverTimestamp(),
           ...extra,
         });
@@ -512,8 +608,71 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         // Doc may have been removed on leave
       }
     },
-    [uid, isVerified, relayServing]
+    [uid, isVerified]
   );
+
+  const stopFirestoreRelayBroadcast = useCallback(() => {
+    if (firestoreRelayHandleRef.current) {
+      firestoreRelayHandleRef.current.stop();
+      firestoreRelayHandleRef.current = null;
+    }
+    firestoreRelayViewersRef.current.clear();
+    setCloudRelayServing(false);
+  }, []);
+
+  const ensureFirestoreRelayBroadcast = useCallback(() => {
+    const stream = localScreenStreamRef.current;
+    const sessionId = localScreenSessionRef.current;
+    const roomId = joinedRoomRef.current;
+    if (!stream || !sessionId || !roomId || !uid) return;
+
+    if (firestoreRelayHandleRef.current) {
+      firestoreRelayHandleRef.current.triggerImmediateFrame();
+      return;
+    }
+
+    const settings = localScreenSettingsRef.current ?? {
+      resolution: '1080p' as const,
+      fps: 30 as const,
+      profile: 'detail' as const,
+      includeAudio: true,
+    };
+
+    firestoreRelayHandleRef.current = startFirestoreRelayBroadcaster({
+      roomId,
+      broadcasterUid: uid,
+      sessionId,
+      stream,
+      settings,
+      onActiveChange: (active) => {
+        setCloudRelayServing(active);
+        if (joinedRoomRef.current) {
+          void updatePresenceDoc(joinedRoomRef.current, {
+            transportMode: active || httpRelayServingRef.current ? 'relay' : 'webrtc',
+          });
+        }
+      },
+    });
+  }, [uid, updatePresenceDoc]);
+
+  // Evict stale Firestore cloud relay viewers (>18s without keepalive) to save quota
+  useEffect(() => {
+    if (!localScreenStream) return;
+    const gcTimer = window.setInterval(() => {
+      const now = Date.now();
+      for (const [viewerUid, lastSeen] of Array.from(firestoreRelayViewersRef.current.entries())) {
+        if (now - lastSeen > 18_000) {
+          firestoreRelayViewersRef.current.delete(viewerUid);
+        }
+      }
+      if (firestoreRelayViewersRef.current.size === 0 && firestoreRelayHandleRef.current) {
+        stopFirestoreRelayBroadcast();
+      }
+    }, 5000);
+    return () => {
+      window.clearInterval(gcTimer);
+    };
+  }, [localScreenStream, stopFirestoreRelayBroadcast]);
 
   // Stop local screen sharing cleanly
   const stopScreenShare = useCallback(async () => {
@@ -527,6 +686,7 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
       stopRelayBroadcastRef.current();
       stopRelayBroadcastRef.current = null;
     }
+    stopFirestoreRelayBroadcast();
 
     if (stream) {
       stream.getTracks().forEach((t) => t.stop());
@@ -541,7 +701,8 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
     setLocalScreenSessionId(null);
     setLocalScreenQuality('');
     setLocalScreenHasAudio(false);
-    setRelayServing(false);
+    setHttpRelayServing(false);
+    setCloudRelayServing(false);
 
     if (joinedRoomRef.current) {
       await updatePresenceDoc(joinedRoomRef.current, {
@@ -552,7 +713,7 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         transportMode: 'webrtc',
       });
     }
-  }, [sendSignal, updatePresenceDoc]);
+  }, [sendSignal, updatePresenceDoc, stopFirestoreRelayBroadcast]);
 
   // Stop local camera cleanly
   const stopCamera = useCallback(async () => {
@@ -725,9 +886,36 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
 
   // Request to watch another user's screen share
   const watchStream = useCallback(
-    async (broadcasterUid: string, sessionId: string) => {
-      if (!uid || !joinedRoomRef.current || broadcasterUid === uid) return;
+    async (broadcasterUid: string, sessionId: string, roomIdOverride?: VoiceRoomId) => {
+      if (!uid || broadcasterUid === uid) return;
       const effectiveSession = sessionId || 'default';
+
+      // Avoid silently dropping watch-request while joinedRoomId state is still transitioning
+      if (!joinedRoomRef.current || (roomIdOverride && joinedRoomRef.current !== roomIdOverride)) {
+        pendingWatchRef.current = {
+          broadcasterUid,
+          sessionId: effectiveSession,
+          roomId: roomIdOverride,
+        };
+        setWatchedStreams((prev) => ({
+          ...prev,
+          [broadcasterUid]: {
+            broadcasterUid,
+            sessionId: effectiveSession,
+            state: 'connecting',
+            mode: 'webrtc',
+            stream: null,
+            relayFrame: null,
+            relayWidth: 0,
+            relayHeight: 0,
+          },
+        }));
+        return;
+      }
+
+      if (pendingWatchRef.current?.broadcasterUid === broadcasterUid) {
+        pendingWatchRef.current = null;
+      }
 
       verifiedWebRtcFramesRef.current.delete(broadcasterUid);
       stopStatsMonitor(broadcasterUid);
@@ -749,8 +937,8 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         },
       }));
 
-      // Auto-fallback to dual SSE + HTTPS polling WebP relay if real decoded video frames
-      // do not arrive within 6 seconds (prevents black screen on cross-network NATs)
+      // Auto-fallback to dual HTTP + universal Firestore cloud relay if real decoded video frames
+      // do not arrive within 6 seconds (prevents black screen on cross-network NATs & cross-instance URLs)
       const timer = window.setTimeout(() => {
         activateRelayFallback(broadcasterUid, effectiveSession);
       }, 6000);
@@ -763,10 +951,13 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
 
   const stopWatchingStream = useCallback(
     (broadcasterUid: string) => {
+      if (pendingWatchRef.current?.broadcasterUid === broadcasterUid) {
+        pendingWatchRef.current = null;
+      }
+      clearWatchFallback(broadcasterUid);
       activeWatchedTargetsRef.current.delete(broadcasterUid);
       verifiedWebRtcFramesRef.current.delete(broadcasterUid);
       stopStatsMonitor(broadcasterUid);
-      clearWatchFallback(broadcasterUid);
       closePeerMapEntry(screenInPeersRef.current, broadcasterUid);
       setWatchedStreams((prev) => {
         if (!prev[broadcasterUid]) return prev;
@@ -867,10 +1058,10 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         stream,
         settings,
         onRelayActiveChange: (active) => {
-          setRelayServing(active);
+          setHttpRelayServing(active);
           if (joinedRoomRef.current) {
             void updatePresenceDoc(joinedRoomRef.current, {
-              transportMode: active ? 'relay' : 'webrtc',
+              transportMode: active || cloudRelayServingRef.current ? 'relay' : 'webrtc',
             });
           }
         },
@@ -1138,6 +1329,7 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         stopRelayBroadcastRef.current();
         stopRelayBroadcastRef.current = null;
       }
+      stopFirestoreRelayBroadcast();
 
       if (localMicStreamRef.current) {
         localMicStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -1164,9 +1356,14 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
       watchTimersRef.current.clear();
       for (const timer of statsTimersRef.current.values()) window.clearInterval(timer);
       statsTimersRef.current.clear();
+      for (const timer of relayKeepaliveTimersRef.current.values()) window.clearInterval(timer);
+      relayKeepaliveTimersRef.current.clear();
       verifiedWebRtcFramesRef.current.clear();
       for (const unsub of relaySubsRef.current.values()) unsub();
       relaySubsRef.current.clear();
+      for (const unsub of firestoreRelaySubsRef.current.values()) unsub();
+      firestoreRelaySubsRef.current.clear();
+      lastHttpRelayFrameAtRef.current.clear();
       activeWatchedTargetsRef.current.clear();
       processedSignalsRef.current.clear();
 
@@ -1178,7 +1375,8 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
       setCameraOn(false);
       setSpeaking(false);
       setHandRaised(false);
-      setRelayServing(false);
+      setHttpRelayServing(false);
+      setCloudRelayServing(false);
       setRemoteVoiceStreams({});
       setRemoteCameraStreams({});
       setWatchedStreams({});
@@ -1196,7 +1394,18 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
     audioSettings.autoGainControl,
     sendSignal,
     updatePresenceDoc,
+    stopFirestoreRelayBroadcast,
   ]);
+
+  // Drain any queued watch request after joining the target room
+  useEffect(() => {
+    if (!joinedRoomId || !uid || !isVerified) return;
+    const pending = pendingWatchRef.current;
+    if (!pending) return;
+    if (pending.roomId && pending.roomId !== joinedRoomId) return;
+    pendingWatchRef.current = null;
+    void watchStream(pending.broadcasterUid, pending.sessionId, joinedRoomId);
+  }, [joinedRoomId, uid, isVerified, watchStream]);
 
   // Sync mute/deafen/speaking/handRaised to mic tracks and Firestore presence
   useEffect(() => {
@@ -1261,14 +1470,17 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
         closePeerMapEntry(screenOutPeersRef.current, viewerUid);
       }
     }
-    for (const broadcasterUid of Array.from(activeWatchedTargetsRef.current.keys())) {
-      const p = roomParticipants.find((x) => x.uid === broadcasterUid);
-      if (!p || !p.streaming) {
-        stopWatchingStream(broadcasterUid);
-      } else {
-        const expectedSession = activeWatchedTargetsRef.current.get(broadcasterUid);
-        if (p.streamSessionId && expectedSession && p.streamSessionId !== expectedSession) {
-          void watchStream(broadcasterUid, p.streamSessionId);
+    const hasCurrentRoomSnapshot = roomParticipants.some((x) => x.roomId === joinedRoomId);
+    if (hasCurrentRoomSnapshot) {
+      for (const broadcasterUid of Array.from(activeWatchedTargetsRef.current.keys())) {
+        const p = roomParticipants.find((x) => x.uid === broadcasterUid);
+        if (!p || !p.streaming) {
+          stopWatchingStream(broadcasterUid);
+        } else {
+          const expectedSession = activeWatchedTargetsRef.current.get(broadcasterUid);
+          if (p.streamSessionId && expectedSession && p.streamSessionId !== expectedSession) {
+            void watchStream(broadcasterUid, p.streamSessionId, joinedRoomId);
+          }
         }
       }
     }
@@ -1329,6 +1541,20 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
               }
               return;
             }
+            if (type === 'relay-request' || type === 'relay-keepalive') {
+              if (localScreenStreamRef.current && localScreenSessionRef.current) {
+                firestoreRelayViewersRef.current.set(fromUid, Date.now());
+                ensureFirestoreRelayBroadcast();
+              }
+              return;
+            }
+            if (type === 'relay-stop') {
+              firestoreRelayViewersRef.current.delete(fromUid);
+              if (firestoreRelayViewersRef.current.size === 0) {
+                stopFirestoreRelayBroadcast();
+              }
+              return;
+            }
             if (type === 'stop') {
               stopWatchingStream(fromUid);
               return;
@@ -1370,6 +1596,7 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
                           ? 'relay'
                           : 'webrtc',
                       stream: remoteStream,
+                      relaySource: current?.relaySource,
                       relayFrame: current?.relayFrame ?? null,
                       relayWidth: current?.relayWidth ?? 0,
                       relayHeight: current?.relayHeight ?? 0,
@@ -1599,6 +1826,8 @@ export function useVoiceRoomRtc(params: UseVoiceRoomRtcParams) {
     startStatsMonitor,
     activateRelayFallback,
     ensureVoicePeer,
+    ensureFirestoreRelayBroadcast,
+    stopFirestoreRelayBroadcast,
   ]);
 
   const toggleMute = () => setMuted((prev) => !prev);

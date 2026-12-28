@@ -373,11 +373,27 @@
         "sessionId": { "type": "string", "minLength": 1, "maxLength": 80 },
         "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "type": { "type": "string", "enum": ["watch-request", "offer", "answer", "ice", "stop", "ice-restart"] },
+        "type": { "type": "string", "enum": ["watch-request", "offer", "answer", "ice", "stop", "ice-restart", "relay-request", "relay-keepalive", "relay-stop"] },
         "payload": { "type": "string", "maxLength": 28000 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["roomId", "channelKind", "sessionId", "fromUid", "toUid", "type", "payload", "createdAt"]
+    },
+    "VoiceStreamFrame": {
+      "title": "VoiceStreamFrame",
+      "description": "Quadro WebP/JPEG temporário de relay em nuvem (1 doc por transmissor ativo) para garantir transmissão entre redes e instâncias distintas",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "enum": ["sala-1", "sala-2", "sala-3", "auditorio", "afk"] },
+        "broadcasterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "frame": { "type": "string", "minLength": 64, "maxLength": 420000, "pattern": "^data:image/(webp|jpeg);base64,[A-Za-z0-9+/=]+$" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "seq": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "broadcasterUid", "sessionId", "frame", "width", "height", "seq", "updatedAt"]
     },
     "VoiceMessage": {
       "title": "VoiceMessage",
@@ -464,6 +480,10 @@
     "/voiceSignals/{signalId}": {
       "schema": { "$ref": "#/entities/VoiceSignal" },
       "description": "Sinalização WebRTC privada entre remetente e destinatário"
+    },
+    "/voiceStreamFrames/{frameDocId}": {
+      "schema": { "$ref": "#/entities/VoiceStreamFrame" },
+      "description": "Quadro de transmissão em nuvem compartilhado entre redes e instâncias"
     },
     "/voiceMessages/{messageId}": {
       "schema": { "$ref": "#/entities/VoiceMessage" },

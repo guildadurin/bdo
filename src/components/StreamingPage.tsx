@@ -500,7 +500,11 @@ export function StreamingPage() {
     }
     setFocusedBroadcasterUid(participant.uid);
     if (participant.uid !== user.uid) {
-      void rtc.watchStream(participant.uid, participant.streamSessionId || 'default');
+      void rtc.watchStream(
+        participant.uid,
+        participant.streamSessionId || 'default',
+        participant.roomId
+      );
     }
   };
 
@@ -1295,13 +1299,17 @@ export function StreamingPage() {
                           <div>
                             <p className="text-sm font-semibold text-[#f2ece1]">
                               {focusedRemoteState?.mode === 'relay'
-                                ? `Recebendo imagem de ${focusedParticipant?.familyName || 'jogador'} via Relay HD...`
+                                ? `Recebendo imagem de ${focusedParticipant?.familyName || 'jogador'} via ${
+                                    focusedRemoteState.relaySource === 'cloud'
+                                      ? 'Relay Nuvem'
+                                      : 'Relay HD'
+                                  }...`
                                 : `Conectando à transmissão de ${focusedParticipant?.familyName || 'jogador'}...`}
                             </p>
                             <p className="text-xs text-[#949ba4] mt-1">
                               {focusedRemoteState?.mode === 'relay'
-                                ? 'Rede diferente detectada. Aguardando o primeiro quadro do transmissor (alguns segundos).'
-                                : 'Tentando conexão direta em HD. Se a rede for restrita, o relay HTTPS ativa automaticamente.'}
+                                ? 'Rede diferente detectada. Ativando retransmissão em nuvem compatível com qualquer rede (aguarde alguns segundos).'
+                                : 'Tentando conexão direta em HD. Se a rede for restrita, o relay em nuvem ativa automaticamente.'}
                             </p>
                           </div>
                           {focusedParticipant && (
@@ -1343,7 +1351,9 @@ export function StreamingPage() {
                                 ? 'HD + Relay'
                                 : 'Direto (HD)'
                               : focusedRemoteState?.mode === 'relay'
-                                ? 'Relay HD (WebP)'
+                                ? focusedRemoteState.relaySource === 'cloud'
+                                  ? 'Relay Nuvem (outra rede)'
+                                  : 'Relay HD (HTTPS)'
                                 : 'Direto (HD)'}
                           </span>
                           {(focusedRemoteState?.mode === 'relay' &&
