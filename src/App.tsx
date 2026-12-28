@@ -13,7 +13,6 @@ import { GuildCrest } from './components/OrnateFrame';
 import { RecruitmentPage } from './components/RecruitmentPage';
 import { RulesPage } from './components/RulesPage';
 import { StreamersPage } from './components/StreamersPage';
-import { StreamingPage } from './components/StreamingPage';
 import { TavernaPage } from './components/TavernaPage';
 import { AuthProvider } from './contexts/AuthContext';
 import { SiteContentProvider, useSiteContent } from './contexts/SiteContentContext';
@@ -28,7 +27,6 @@ const VALID_PAGES: GuildPage[] = [
   'regras',
   'taverna',
   'streamers',
-  'streaming',
   'recrutamento',
   'admin',
 ];
@@ -80,7 +78,6 @@ function AppShell() {
               {activePage === 'regras' && <RulesPage onNavigate={navigate} />}
               {activePage === 'taverna' && <TavernaPage />}
               {activePage === 'streamers' && <StreamersPage />}
-              {activePage === 'streaming' && <StreamingPage onNavigate={navigate} />}
               {activePage === 'recrutamento' && <RecruitmentPage />}
               {activePage === 'admin' && <AdminPage onNavigate={navigate} />}
             </motion.div>
@@ -111,7 +108,6 @@ function AppShell() {
                   ['regras', 'Regras'],
                   ['taverna', 'Taverna'],
                   ['streamers', 'Streamers'],
-                  ['streaming', 'Streaming e Call'],
                   ['recrutamento', 'Recrutamento'],
                   ['admin', 'Admin'],
                 ] as [GuildPage, string][]
