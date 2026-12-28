@@ -27,6 +27,7 @@ import {
   Moon,
   PictureInPicture2,
   Radio,
+  RectangleHorizontal,
   RefreshCw,
   Repeat2,
   Server,
@@ -56,26 +57,33 @@ import {
 import {
   applyTrackOptimization,
   createRelayMediaStream,
-  DEFAULT_STREAM_SETTINGS,
   fetchRelayRoomInfo,
+  getCodecLabel,
   getOptimizationLabel,
   getResolutionLabel,
   getStreamBitrate,
   getStreamBitrateKbps,
   getStreamConstraints,
+  getSurfaceLabel,
+  loadSavedStreamSettings,
   mapResolutionToFirestoreQuality,
   pickRelayMimeType,
   postRelayMeta,
+  saveStreamSettings,
   startRelayPlayer,
   type MixedBroadcastStream,
+  type PlayerStats,
   type RelayPlayerHandle,
   type RelayRoomInfoResponse,
   type RelayStreamMeta,
   type RelayViewerInfo,
+  type StreamBitrateMode,
+  type StreamCodec,
   type StreamFps,
   type StreamOptimization,
   type StreamResolution,
   type StreamSettings,
+  type StreamSurface,
 } from '../lib/streamRelay';
 import { AfkRoom } from './AfkRoom';
 import { AuditoriumRoom, AvatarCircle, UserProfileModal } from './AuditoriumRoom';
@@ -155,10 +163,12 @@ export function StreamingPage({
   const [afkParticipants, setAfkParticipants] = useState<AfkPresenceRecord[]>([]);
   const [roomPresence, setRoomPresence] = useState<StreamingRoomPresenceRecord[]>([]);
 
-  // Discord Web Go Live modal & stream settings
+  // Discord Web Go Live modal & persisted stream settings
   const [streamModalOpen, setStreamModalOpen] = useState(false);
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
-  const [streamSettings, setStreamSettings] = useState<StreamSettings>(DEFAULT_STREAM_SETTINGS);
+  const [streamSettings, setStreamSettings] = useState<StreamSettings>(() =>
+    loadSavedStreamSettings()
+  );
 
   // Active local broadcast state
   const [isBroadcasting, setIsBroadcasting] = useState(false);
@@ -172,6 +182,7 @@ export function StreamingPage({
   const [swappingSource, setSwappingSource] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [broadcastElapsed, setBroadcastElapsed] = useState(0);
+  const [measuredBitrateKbps, setMeasuredBitrateKbps] = useState(0);
   const [serverViewers, setServerViewers] = useState<RelayViewerInfo[]>([]);
 
   // Active viewer state
@@ -180,13 +191,16 @@ export function StreamingPage({
   const [watchingSessionId, setWatchingSessionId] = useState<string>('');
   const [viewerStatus, setViewerStatus] = useState<string>('idle');
   const [viewerMeta, setViewerMeta] = useState<RelayStreamMeta | null>(null);
+  const [playerStats, setPlayerStats] = useState<PlayerStats | null>(null);
   const [viewerMuted, setViewerMuted] = useState(false);
-  const [viewerVolume, setViewerVolume] = useState(85);
+  const [viewerVolume, setViewerVolume] = useState(100);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
   // Stage UI state
   const [actualResolution, setActualResolution] = useState<string>('');
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [theaterMode, setTheaterMode] = useState(false);
+  const [videoFit, setVideoFit] = useState<'contain' | 'cover'>('contain');
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [forceStopping, setForceStopping] = useState(false);
 
@@ -201,7 +215,15 @@ export function StreamingPage({
   const restartPublisherRef = useRef<(() => void) | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const meterRafRef = useRef<number | null>(null);
+  const viewerAudioCtxRef = useRef<AudioContext | null>(null);
+  const viewerGainNodeRef = useRef<GainNode | null>(null);
+  const viewerSourceAttachedRef = useRef<boolean>(false);
   const lastSyncedViewerCountRef = useRef<number>(-1);
+
+  // Persist user's Discord Web stream settings automatically
+  useEffect(() => {
+    saveStreamSettings(streamSettings);
+  }, [streamSettings]);
 
   // Live refs read inside callbacks without stale closures
   const streamSettingsRef = useRef<StreamSettings>(streamSettings);
@@ -881,13 +903,49 @@ export function StreamingPage({
     };
   }, [isBroadcasterOfSelected, isViewerOfSelected]);
 
-  // Apply viewer volume changes to <video>
+  // Apply viewer volume changes (0% to 200% Discord Web boost via GainNode when supported)
   useEffect(() => {
     const el = videoRef.current;
     if (!el || isBroadcasterOfSelected) return;
-    el.volume = Math.max(0, Math.min(1, viewerVolume / 100));
     el.muted = viewerMuted;
-  }, [viewerVolume, viewerMuted, isBroadcasterOfSelected]);
+    const gainRatio = Math.max(0, Math.min(2, viewerVolume / 100));
+
+    if (isViewerOfSelected && gainRatio > 1 && !viewerSourceAttachedRef.current) {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const src = ctx.createMediaElementSource(el);
+          const gain = ctx.createGain();
+          gain.gain.value = gainRatio;
+          src.connect(gain);
+          gain.connect(ctx.destination);
+          viewerAudioCtxRef.current = ctx;
+          viewerGainNodeRef.current = gain;
+          viewerSourceAttachedRef.current = true;
+          el.volume = 1;
+        }
+      } catch {
+        // Fallback to standard 0-100% element volume below.
+      }
+    }
+
+    if (viewerGainNodeRef.current && viewerAudioCtxRef.current) {
+      if (viewerAudioCtxRef.current.state === 'suspended' && !viewerMuted) {
+        void viewerAudioCtxRef.current.resume().catch(() => {});
+      }
+      viewerGainNodeRef.current.gain.setTargetAtTime(
+        viewerMuted ? 0 : gainRatio,
+        viewerAudioCtxRef.current.currentTime,
+        0.02
+      );
+      el.volume = 1;
+    } else {
+      el.volume = Math.max(0, Math.min(1, gainRatio));
+    }
+  }, [viewerVolume, viewerMuted, isBroadcasterOfSelected, isViewerOfSelected]);
 
   // Broadcast elapsed timer
   useEffect(() => {
@@ -933,6 +991,7 @@ export function StreamingPage({
     setScreenAudioMuted(false);
     setHasCapturedMic(false);
     setMicMuted(false);
+    setMeasuredBitrateKbps(0);
     setActualResolution('');
     lastSyncedViewerCountRef.current = -1;
   }, [stopAudioMeter]);
@@ -1012,9 +1071,11 @@ export function StreamingPage({
       setWatchingSessionId('');
       setViewerStatus('idle');
       setViewerMeta(null);
+      setPlayerStats(null);
       setAutoplayBlocked(false);
       setActualResolution('');
       setSettingsPopoverOpen(false);
+      setTheaterMode(false);
       if (!silent) {
         audioEngine.playSfx('click');
       }
@@ -1116,8 +1177,12 @@ export function StreamingPage({
           (mixed.hasScreenAudio && !screenAudioMutedRef.current) ||
           (mixed.hasMicAudio && !micMutedRef.current);
         const hasAnyAudioTrack = mixed.stream.getAudioTracks().length > 0;
-        const mimeType = pickRelayMimeType(hasAnyAudioTrack);
-        const videoBitsPerSecond = getStreamBitrate(cfg.resolution, cfg.fps);
+        const mimeType = pickRelayMimeType(hasAnyAudioTrack, cfg.codec);
+        const videoBitsPerSecond = getStreamBitrate(
+          cfg.resolution,
+          cfg.fps,
+          cfg.bitrateMode
+        );
         const bitrateKbps = Math.round(videoBitsPerSecond / 1000);
 
         const rec = new MediaRecorder(mixed.stream, {
@@ -1164,6 +1229,9 @@ export function StreamingPage({
                     'x-resolution': liveCfg.resolution,
                     'x-fps': String(liveCfg.fps),
                     'x-optimization': liveCfg.optimization,
+                    'x-codec': liveCfg.codec,
+                    'x-surface': liveCfg.surface,
+                    'x-bitrate-mode': liveCfg.bitrateMode,
                     'x-bitrate-kbps': String(bitrateKbps),
                     'x-title': encodedTitle,
                   },
@@ -1175,14 +1243,17 @@ export function StreamingPage({
                 const data = (await resp.json()) as {
                   activeViewers?: number;
                   needsReset?: boolean;
+                  measuredBitrateKbps?: number;
                   viewers?: RelayViewerInfo[];
                 };
                 if (Array.isArray(data.viewers)) {
                   setServerViewers(data.viewers);
                 }
+                if (typeof data.measuredBitrateKbps === 'number' && data.measuredBitrateKbps > 0) {
+                  setMeasuredBitrateKbps(data.measuredBitrateKbps);
+                }
                 const count = Math.max(0, Number(data.activeViewers ?? 0));
                 syncViewerCountToFirestore(count);
-                // When a late viewer joins, emit a fresh init+keyframe promptly so they start playing immediately.
                 if (data.needsReset && myChunkIndex >= 1 && myEpoch === epoch) {
                   window.setTimeout(() => {
                     if (!cancelled) startOrRestartRecorder();
@@ -1204,7 +1275,6 @@ export function StreamingPage({
     };
 
     restartPublisherRef.current = startOrRestartRecorder;
-    // Start immediately when going live so the room is hot for the very first viewer!
     startOrRestartRecorder();
 
     const heartbeatTimer = window.setInterval(async () => {
@@ -1224,10 +1294,14 @@ export function StreamingPage({
         const data = (await resp.json()) as {
           activeViewers?: number;
           needsReset?: boolean;
+          measuredBitrateKbps?: number;
           viewers?: RelayViewerInfo[];
         };
         if (Array.isArray(data.viewers)) {
           setServerViewers(data.viewers);
+        }
+        if (typeof data.measuredBitrateKbps === 'number' && data.measuredBitrateKbps > 0) {
+          setMeasuredBitrateKbps(data.measuredBitrateKbps);
         }
         syncViewerCountToFirestore(Math.max(0, Number(data.activeViewers ?? 0)));
         if (data.needsReset) {
@@ -1283,6 +1357,9 @@ export function StreamingPage({
         },
         onMeta: (meta) => {
           setViewerMeta(meta);
+        },
+        onStats: (stats) => {
+          setPlayerStats(stats);
         },
         onStatus: (status, message) => {
           setViewerStatus(status);
@@ -1395,7 +1472,7 @@ export function StreamingPage({
       }
 
       const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: getStreamConstraints(cfg.resolution, cfg.fps),
+        video: getStreamConstraints(cfg.resolution, cfg.fps, cfg.surface, cfg.cursor),
         audio: cfg.shareSystemAudio
           ? {
               echoCancellation: false,
@@ -1422,9 +1499,10 @@ export function StreamingPage({
         try {
           micStream = await navigator.mediaDevices.getUserMedia({
             audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
+              ...(cfg.micDeviceId ? { deviceId: { ideal: cfg.micDeviceId } } : {}),
+              echoCancellation: cfg.echoCancellation,
+              noiseSuppression: cfg.noiseSuppression,
+              autoGainControl: cfg.autoGainControl,
             },
           });
           gotMic = micStream.getAudioTracks().length > 0;
@@ -1564,7 +1642,7 @@ export function StreamingPage({
     try {
       const cfg = streamSettingsRef.current;
       const nextDisplay = await navigator.mediaDevices.getDisplayMedia({
-        video: getStreamConstraints(cfg.resolution, cfg.fps),
+        video: getStreamConstraints(cfg.resolution, cfg.fps, cfg.surface, cfg.cursor),
         audio: cfg.shareSystemAudio
           ? {
               echoCancellation: false,
@@ -1625,11 +1703,13 @@ export function StreamingPage({
     }
   };
 
-  // Change resolution / FPS / optimization live without kicking viewers
+  // Change resolution / FPS / optimization / codec / bitrate live without kicking viewers
   const handleChangeLiveSettings = async (patch: {
     resolution?: StreamResolution;
     fps?: StreamFps;
     optimization?: StreamOptimization;
+    codec?: StreamCodec;
+    bitrateMode?: StreamBitrateMode;
   }) => {
     const next: StreamSettings = {
       ...streamSettingsRef.current,
@@ -1646,7 +1726,9 @@ export function StreamingPage({
       applyTrackOptimization(videoTrack, next.optimization);
       if (patch.resolution !== undefined || patch.fps !== undefined) {
         try {
-          await videoTrack.applyConstraints(getStreamConstraints(next.resolution, next.fps));
+          await videoTrack.applyConstraints(
+            getStreamConstraints(next.resolution, next.fps, next.surface, next.cursor)
+          );
         } catch {
           // Some display tracks reject specific resolution/fps caps; bitrate still updates below.
         }
@@ -1661,7 +1743,9 @@ export function StreamingPage({
         resolution: next.resolution,
         fps: next.fps,
         optimization: next.optimization,
-        bitrateKbps: getStreamBitrateKbps(next.resolution, next.fps),
+        codec: next.codec,
+        bitrateMode: next.bitrateMode,
+        bitrateKbps: getStreamBitrateKbps(next.resolution, next.fps, next.bitrateMode),
       });
     }
 
@@ -1674,9 +1758,9 @@ export function StreamingPage({
 
     flashNotice(
       'ok',
-      `Ajustado ao vivo: ${getResolutionLabel(next.resolution)} · ${next.fps} FPS · ${getOptimizationLabel(
-        next.optimization
-      )}.`
+      `Ajustado ao vivo: ${getResolutionLabel(next.resolution)} · ${next.fps} FPS · ${getCodecLabel(
+        next.codec
+      )} · ${getOptimizationLabel(next.optimization)}.`
     );
   };
 
@@ -1713,8 +1797,14 @@ export function StreamingPage({
 
     if (!micStreamRef.current) {
       try {
+        const cfg = streamSettingsRef.current;
         const micStream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          audio: {
+            ...(cfg.micDeviceId ? { deviceId: { ideal: cfg.micDeviceId } } : {}),
+            echoCancellation: cfg.echoCancellation,
+            noiseSuppression: cfg.noiseSuppression,
+            autoGainControl: cfg.autoGainControl,
+          },
         });
         micStreamRef.current = micStream;
         const mTrack = micStream.getAudioTracks()[0];
@@ -1946,13 +2036,43 @@ export function StreamingPage({
       : selectedRoomLiveInfo?.isLive
         ? selectedRoomLiveInfo.optimization
         : 'balanced';
+  const displayedCodec: StreamCodec = isBroadcasterOfSelected
+    ? streamSettings.codec
+    : isViewerOfSelected && viewerMeta
+      ? viewerMeta.codec
+      : selectedRoomLiveInfo?.isLive
+        ? selectedRoomLiveInfo.codec
+        : 'auto';
+  const displayedSurface: StreamSurface = isBroadcasterOfSelected
+    ? streamSettings.surface
+    : isViewerOfSelected && viewerMeta
+      ? viewerMeta.surface
+      : selectedRoomLiveInfo?.isLive
+        ? selectedRoomLiveInfo.surface
+        : 'any';
+  const displayedBitrateMode: StreamBitrateMode = isBroadcasterOfSelected
+    ? streamSettings.bitrateMode
+    : isViewerOfSelected && viewerMeta
+      ? viewerMeta.bitrateMode
+      : selectedRoomLiveInfo?.isLive
+        ? selectedRoomLiveInfo.bitrateMode
+        : 'auto';
   const displayedBitrateKbps = isBroadcasterOfSelected
-    ? getStreamBitrateKbps(streamSettings.resolution, streamSettings.fps)
+    ? getStreamBitrateKbps(
+        streamSettings.resolution,
+        streamSettings.fps,
+        streamSettings.bitrateMode
+      )
     : isViewerOfSelected && viewerMeta
       ? viewerMeta.bitrateKbps
       : selectedRoomLiveInfo?.isLive
         ? selectedRoomLiveInfo.bitrateKbps
-        : getStreamBitrateKbps(displayedResolution, displayedFps);
+        : getStreamBitrateKbps(displayedResolution, displayedFps, displayedBitrateMode);
+  const displayedMeasuredKbps = isBroadcasterOfSelected
+    ? measuredBitrateKbps
+    : isViewerOfSelected && viewerMeta?.measuredBitrateKbps
+      ? viewerMeta.measuredBitrateKbps
+      : selectedRoomLiveInfo?.measuredBitrateKbps ?? 0;
   const displayedHasAudio = isBroadcasterOfSelected
     ? hasCapturedScreenAudio && !screenAudioMuted
     : isViewerOfSelected && viewerMeta
@@ -1977,6 +2097,39 @@ export function StreamingPage({
       : selectedRoom.streamTitle;
 
   const isAnyActiveStreamOnStage = isBroadcasterOfSelected || isViewerOfSelected;
+
+  // Discord Web keyboard shortcuts while watching or broadcasting (M: mute, F: fullscreen, T: theater)
+  useEffect(() => {
+    if (!isAnyActiveStreamOnStage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (streamModalOpen) return;
+      const key = e.key.toLowerCase();
+      if (key === 'm') {
+        if (isBroadcasterOfSelected) {
+          void handleToggleMic();
+        } else {
+          setViewerMuted((prev) => !prev);
+          setAutoplayBlocked(false);
+        }
+      } else if (key === 'f') {
+        void handleToggleFullscreen();
+      } else if (key === 't') {
+        setTheaterMode((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   const broadcasterProfile = selectedRoom.broadcasterUid
     ? profiles[selectedRoom.broadcasterUid]
@@ -2032,9 +2185,17 @@ export function StreamingPage({
 
       {/* Discord Web-Inspired Two-Column Workspace */}
       <OrnateFrame className="overflow-hidden">
-        <div className="grid grid-cols-1 lg:grid-cols-[276px_1fr] min-h-[580px]">
+        <div
+          className={`grid grid-cols-1 min-h-[580px] ${
+            theaterMode ? 'lg:grid-cols-1' : 'lg:grid-cols-[276px_1fr]'
+          }`}
+        >
           {/* Left Channel Rail */}
-          <aside className="border-b lg:border-b-0 lg:border-r border-[#c9a14a]/20 bg-[#0d0b09] flex flex-col">
+          <aside
+            className={`border-b lg:border-b-0 lg:border-r border-[#c9a14a]/20 bg-[#0d0b09] flex-col ${
+              theaterMode ? 'hidden' : 'flex'
+            }`}
+          >
             <div className="px-4 py-3.5 border-b border-[#c9a14a]/16 flex items-center justify-between gap-2">
               <span className="font-display text-sm font-semibold tracking-[0.08em] text-[#f2ece1]">
                 Salas da Guilda
@@ -2348,6 +2509,48 @@ export function StreamingPage({
                 </div>
               )}
 
+            {/* Discord Web Active Stream / Watch Connection Bar */}
+            {(isBroadcasting || isWatching) && (
+              <div className="px-3.5 py-2.5 border-t border-emerald-500/35 bg-[#0f1712] flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = isBroadcasting ? broadcastRoomId : watchingRoomId;
+                    if (target) {
+                      setSelectedRoomId(target);
+                      setSelectedChannel(target);
+                    }
+                  }}
+                  className="min-w-0 flex-1 text-left cursor-pointer"
+                >
+                  <p className="text-[11px] font-semibold text-emerald-400 truncate flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                    {isBroadcasting ? 'Transmitindo' : 'Assistindo'}
+                  </p>
+                  <p className="text-[11px] text-[#d6cec0] truncate tabular-nums">
+                    {(STREAMING_ROOMS.find((r) => r.id === (isBroadcasting ? broadcastRoomId : watchingRoomId))?.label ??
+                      'Sala')}{' '}
+                    · {getResolutionLabel(displayedResolution)} {displayedFps}fps
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isBroadcasting) {
+                      void stopBroadcast(broadcastRoomId ?? undefined);
+                    } else {
+                      leaveWatching();
+                    }
+                  }}
+                  title={isBroadcasting ? 'Encerrar transmissão' : 'Sair da transmissão'}
+                  aria-label={isBroadcasting ? 'Encerrar transmissão' : 'Sair da transmissão'}
+                  className="w-7 h-7 shrink-0 flex items-center justify-center bg-[#9e2424]/80 hover:bg-[#b83232] text-[#f2ece1] transition-colors cursor-pointer"
+                >
+                  <MonitorOff className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Quick Info & User Profile Footer */}
             <div className="mt-auto p-4 border-t border-[#c9a14a]/16 space-y-3 bg-[#0a0907]">
               <div className="space-y-1.5">
@@ -2356,7 +2559,7 @@ export function StreamingPage({
                   <span>Transmissão central</span>
                 </div>
                 <p className="text-[11px] leading-relaxed text-[#9c9282]">
-                  480p, 720p e 1080p em 15, 30 ou 60 FPS com fluidez ou nitidez ajustável ao vivo.
+                  480p, 720p, 1080p e 1440p em 15, 30 ou 60 FPS com codec, bitrate e áudio ao vivo.
                 </p>
               </div>
 
@@ -2678,16 +2881,21 @@ export function StreamingPage({
                 {/* Video Stage Area */}
                 <div
                   ref={stageContainerRef}
-                  className="relative flex-1 bg-[#050403] aspect-video max-h-[560px] w-full flex items-center justify-center overflow-hidden"
+                  onDoubleClick={() => {
+                    if (isAnyActiveStreamOnStage) void handleToggleFullscreen();
+                  }}
+                  className={`relative flex-1 bg-[#050403] w-full flex items-center justify-center overflow-hidden ${
+                    theaterMode ? 'aspect-video max-h-[76vh]' : 'aspect-video max-h-[560px]'
+                  }`}
                 >
                   <video
                     ref={videoRef}
                     autoPlay
                     playsInline
                     muted={isBroadcasterOfSelected ? true : viewerMuted}
-                    className={`w-full h-full object-contain bg-[#050403] ${
-                      isAnyActiveStreamOnStage ? 'block' : 'hidden'
-                    }`}
+                    className={`w-full h-full bg-[#050403] ${
+                      videoFit === 'cover' ? 'object-cover' : 'object-contain'
+                    } ${isAnyActiveStreamOnStage ? 'block' : 'hidden'}`}
                   />
 
                   {/* Autoplay sound unlock button */}
@@ -2741,8 +2949,14 @@ export function StreamingPage({
                       />
                       <span>
                         {isBroadcasterOfSelected ? 'Transmitindo' : 'Ao vivo'} ·{' '}
-                        {getResolutionLabel(displayedResolution)} · {displayedFps} FPS
+                        {getResolutionLabel(displayedResolution)} · {displayedFps} FPS ·{' '}
+                        {getCodecLabel(displayedCodec)}
                       </span>
+                      {displayedMeasuredKbps > 0 && (
+                        <span className="text-[#e6c678]">
+                          · {(displayedMeasuredKbps / 1000).toFixed(1)} Mbps
+                        </span>
+                      )}
                       {isBroadcasterOfSelected && !hasCapturedScreenAudio && (
                         <span className="text-[#9c9282]">· sem som do sistema</span>
                       )}
@@ -2902,10 +3116,18 @@ export function StreamingPage({
                               FPS
                             </span>
                             <span className="px-2.5 py-1 bg-[#14110d] border border-[#c9a14a]/20">
-                              {getOptimizationLabel(streamSettings.optimization)}
+                              {getCodecLabel(streamSettings.codec)} ·{' '}
+                              {getSurfaceLabel(streamSettings.surface)}
                             </span>
                             <span className="px-2.5 py-1 bg-[#14110d] border border-[#c9a14a]/20">
-                              ~{(getStreamBitrateKbps(streamSettings.resolution, streamSettings.fps) / 1000).toFixed(1)}{' '}
+                              ~
+                              {(
+                                getStreamBitrateKbps(
+                                  streamSettings.resolution,
+                                  streamSettings.fps,
+                                  streamSettings.bitrateMode
+                                ) / 1000
+                              ).toFixed(1)}{' '}
                               Mbps
                             </span>
                           </div>
@@ -3049,17 +3271,22 @@ export function StreamingPage({
                           <input
                             type="range"
                             min={0}
-                            max={100}
+                            max={200}
                             value={viewerMuted ? 0 : viewerVolume}
                             onChange={(e) => {
                               const val = Number(e.target.value);
                               setViewerVolume(val);
                               if (val > 0 && viewerMuted) setViewerMuted(false);
                             }}
-                            aria-label="Volume da transmissão"
-                            className="w-20 accent-[#c9a14a] cursor-pointer"
+                            aria-label="Volume da transmissão (até 200%)"
+                            title="Ajuste de volume até 200% (amplificador estilo Discord)"
+                            className="w-24 accent-[#c9a14a] cursor-pointer"
                           />
-                          <span className="text-[11px] text-[#a69c8c] tabular-nums w-8 text-right">
+                          <span
+                            className={`text-[11px] tabular-nums w-9 text-right ${
+                              viewerVolume > 100 && !viewerMuted ? 'text-[#e6c678]' : 'text-[#a69c8c]'
+                            }`}
+                          >
                             {viewerMuted ? '0%' : `${viewerVolume}%`}
                           </span>
                         </div>
@@ -3128,18 +3355,25 @@ export function StreamingPage({
                           activeResolution={displayedResolution}
                           activeFps={displayedFps}
                           activeOptimization={displayedOptimization}
+                          activeCodec={displayedCodec}
+                          activeSurface={displayedSurface}
+                          activeBitrateMode={displayedBitrateMode}
                           actualResolutionText={actualResolution}
                           bitrateKbps={displayedBitrateKbps}
+                          measuredBitrateKbps={displayedMeasuredKbps}
                           hasScreenAudio={hasCapturedScreenAudio}
                           screenAudioMuted={screenAudioMuted}
                           hasMicAudio={hasCapturedMic}
                           micMuted={micMuted}
                           viewerCount={displayedViewerCount}
+                          videoFit={videoFit}
+                          playerStats={playerStats}
                           onClose={() => setSettingsPopoverOpen(false)}
                           onChangeLiveSettings={(next) => void handleChangeLiveSettings(next)}
                           onToggleScreenAudio={() => void handleToggleScreenAudio()}
                           onToggleMic={() => void handleToggleMic()}
                           onSwapSource={() => void handleSwapSource()}
+                          onChangeVideoFit={setVideoFit}
                           onReconnect={() => {
                             if (watchingRoomId && watchingSessionId) {
                               connectViewerStream(watchingRoomId, watchingSessionId);
@@ -3147,6 +3381,22 @@ export function StreamingPage({
                           }}
                         />
                       </div>
+                    )}
+
+                    {isAnyActiveStreamOnStage && (
+                      <button
+                        type="button"
+                        aria-label={theaterMode ? 'Mostrar lista de salas' : 'Modo teatro'}
+                        title={theaterMode ? 'Sair do modo teatro (T)' : 'Modo teatro (T)'}
+                        onClick={() => setTheaterMode((prev) => !prev)}
+                        className={`hidden lg:inline-flex items-center justify-center w-9 h-9 border transition-colors cursor-pointer ${
+                          theaterMode
+                            ? 'border-[#e6c678] bg-[#1c170f] text-[#e6c678]'
+                            : 'border-[#c9a14a]/25 text-[#cfc6b6] hover:border-[#c9a14a] hover:text-[#e6c678]'
+                        }`}
+                      >
+                        <RectangleHorizontal className="w-4 h-4" />
+                      </button>
                     )}
 
                     {isAnyActiveStreamOnStage && canUsePiP && (
@@ -3165,7 +3415,7 @@ export function StreamingPage({
                       <button
                         type="button"
                         aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
-                        title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                        title={isFullscreen ? 'Sair da tela cheia (F)' : 'Tela cheia (F ou duplo clique)'}
                         onClick={() => void handleToggleFullscreen()}
                         className="inline-flex items-center justify-center w-9 h-9 border border-[#c9a14a]/25 text-[#cfc6b6] hover:border-[#c9a14a] hover:text-[#e6c678] transition-colors cursor-pointer"
                       >
@@ -3188,26 +3438,26 @@ export function StreamingPage({
       <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="p-4 border border-[#c9a14a]/16 bg-[#100e0b]">
           <p className="font-display text-sm font-semibold text-[#f2ece1] mb-1">
-            Resolução e FPS ajustáveis
+            Padrão completo Discord Web
           </p>
           <p className="text-xs text-[#9c9282] tabular-nums">
-            Automático, 480p, 720p ou 1080p em 15, 30 ou 60 FPS — troque ao vivo sem derrubar os espectadores.
+            Auto, 480p, 720p, 1080p ou 1440p em 15, 30 ou 60 FPS, codec VP8/VP9/H.264, preset de bitrate e cursor.
           </p>
         </div>
         <div className="p-4 border border-[#c9a14a]/16 bg-[#100e0b]">
           <p className="font-display text-sm font-semibold text-[#f2ece1] mb-1">
-            Fluidez ou Nitidez
+            Áudio e controles ao vivo
           </p>
           <p className="text-xs text-[#9c9282]">
-            Escolha Fluidez para jogos (BDO, Node War), Nitidez para interfaces/texto ou Equilibrado para uso geral.
+            Seletor de microfone, supressão de ruído, eco e ganho, volume amplificado até 200%, modo teatro (T), mudo (M) e tela cheia (F).
           </p>
         </div>
         <div className="p-4 border border-[#c9a14a]/16 bg-[#100e0b]">
           <p className="font-display text-sm font-semibold text-[#f2ece1] mb-1">
-            Rede universal da guilda
+            Rede universal + Stats ao vivo
           </p>
           <p className="text-xs text-[#9c9282]">
-            Toda transmissão passa pelo servidor central da guilda, funcionando entre qualquer provedor ou rede.
+            Entrega centralizada entre qualquer rede/operadora com estatísticas reais de bitrate, buffer e quadros perdidos.
           </p>
         </div>
       </div>

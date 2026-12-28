@@ -33,9 +33,12 @@ function loadFirebaseConfig(): FirebaseConfigFile {
 const firebaseConfig = loadFirebaseConfig();
 const ADMIN_EMAIL = 'reivarcanplay@gmail.com';
 const VALID_ROOMS = new Set(['sala-1', 'sala-2', 'sala-3']);
-const VALID_RESOLUTIONS = new Set(['auto', '480p', '720p', '1080p']);
+const VALID_RESOLUTIONS = new Set(['auto', '480p', '720p', '1080p', '1440p']);
 const VALID_FPS = new Set([15, 30, 60]);
 const VALID_OPTIMIZATIONS = new Set(['balanced', 'motion', 'detail']);
+const VALID_CODECS = new Set(['auto', 'vp8', 'vp9', 'h264']);
+const VALID_SURFACES = new Set(['any', 'monitor', 'window', 'browser']);
+const VALID_BITRATE_MODES = new Set(['auto', 'low', 'standard', 'high', 'max']);
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 const MIME_TYPE_RE = /^video\/webm(?:;\s*codecs=[a-zA-Z0-9.,"\s-]+)?$/i;
 const MAX_VIEWERS_PER_ROOM = 50;
@@ -72,10 +75,25 @@ function sanitizeOptimization(raw: unknown): string {
   return VALID_OPTIMIZATIONS.has(val) ? val : 'balanced';
 }
 
+function sanitizeCodec(raw: unknown): string {
+  const val = String(raw ?? 'auto').trim().toLowerCase();
+  return VALID_CODECS.has(val) ? val : 'auto';
+}
+
+function sanitizeSurface(raw: unknown): string {
+  const val = String(raw ?? 'any').trim().toLowerCase();
+  return VALID_SURFACES.has(val) ? val : 'any';
+}
+
+function sanitizeBitrateMode(raw: unknown): string {
+  const val = String(raw ?? 'auto').trim().toLowerCase();
+  return VALID_BITRATE_MODES.has(val) ? val : 'auto';
+}
+
 function sanitizeBitrateKbps(raw: unknown): number {
   const n = Math.round(Number(raw ?? 2500));
   if (!Number.isFinite(n)) return 2500;
-  return Math.max(300, Math.min(12000, n));
+  return Math.max(300, Math.min(15000, n));
 }
 
 // Wire framing: [1-byte type][4-byte uint32 BE length][payload]
@@ -271,7 +289,14 @@ interface RelayRoomState {
   resolution: string;
   fps: number;
   optimization: string;
+  codec: string;
+  surface: string;
+  bitrateMode: string;
   bitrateKbps: number;
+  measuredBitrateKbps: number;
+  rateWindowBytes: number;
+  rateWindowStartAt: number;
+  startedAt: number;
   title: string;
   currentEpoch: number;
   initChunk: Buffer | null;
@@ -292,11 +317,16 @@ function buildRoomMetaPayload(room: RelayRoomState): Buffer {
       resolution: room.resolution,
       fps: room.fps,
       optimization: room.optimization,
+      codec: room.codec,
+      surface: room.surface,
+      bitrateMode: room.bitrateMode,
       bitrateKbps: room.bitrateKbps,
+      measuredBitrateKbps: room.measuredBitrateKbps,
       title: room.title,
       viewerCount: room.viewers.size,
       epoch: room.currentEpoch,
       sessionId: room.sessionId,
+      uptimeSeconds: Math.max(0, Math.floor((Date.now() - room.startedAt) / 1000)),
     }),
     'utf8'
   );
@@ -359,6 +389,7 @@ function getOrCreateRoom(roomId: string, sessionId: string): RelayRoomState {
   if (existing) {
     endRelayRoom(roomId);
   }
+  const now = Date.now();
   const fresh: RelayRoomState = {
     roomId,
     sessionId,
@@ -369,13 +400,20 @@ function getOrCreateRoom(roomId: string, sessionId: string): RelayRoomState {
     resolution: '720p',
     fps: 30,
     optimization: 'balanced',
+    codec: 'auto',
+    surface: 'any',
+    bitrateMode: 'auto',
     bitrateKbps: 2500,
+    measuredBitrateKbps: 0,
+    rateWindowBytes: 0,
+    rateWindowStartAt: now,
+    startedAt: now,
     title: '',
     currentEpoch: 0,
     initChunk: null,
     needsReset: true,
-    lastBroadcasterAt: Date.now(),
-    lastViewerAt: Date.now(),
+    lastBroadcasterAt: now,
+    lastViewerAt: now,
     viewers: new Map(),
   };
   relayRooms.set(roomId, fresh);
@@ -497,7 +535,12 @@ app.get('/api/relay/:roomId/info', async (req, res) => {
       resolution: '720p',
       fps: 30,
       optimization: 'balanced',
+      codec: 'auto',
+      surface: 'any',
+      bitrateMode: 'auto',
       bitrateKbps: 2500,
+      measuredBitrateKbps: 0,
+      uptimeSeconds: 0,
       hasAudio: false,
       hasMic: false,
       title: '',
@@ -514,7 +557,12 @@ app.get('/api/relay/:roomId/info', async (req, res) => {
     resolution: existing.resolution,
     fps: existing.fps,
     optimization: existing.optimization,
+    codec: existing.codec,
+    surface: existing.surface,
+    bitrateMode: existing.bitrateMode,
     bitrateKbps: existing.bitrateKbps,
+    measuredBitrateKbps: existing.measuredBitrateKbps,
+    uptimeSeconds: Math.max(0, Math.floor((now - existing.startedAt) / 1000)),
     hasAudio: existing.hasAudio,
     hasMic: existing.hasMic,
     title: existing.title,
@@ -541,7 +589,7 @@ app.get('/api/relay/:roomId/status', async (req, res) => {
 
   const existing = relayRooms.get(roomId);
   if (!existing || existing.sessionId !== sessionId) {
-    res.json({ activeViewers: 0, needsReset: false, currentEpoch: 0, viewers: [] });
+    res.json({ activeViewers: 0, needsReset: false, currentEpoch: 0, measuredBitrateKbps: 0, viewers: [] });
     return;
   }
   existing.broadcasterUid = user.uid;
@@ -551,6 +599,7 @@ app.get('/api/relay/:roomId/status', async (req, res) => {
     activeViewers: viewers.length,
     needsReset: existing.needsReset,
     currentEpoch: existing.currentEpoch,
+    measuredBitrateKbps: existing.measuredBitrateKbps,
     viewers,
   });
 });
@@ -580,6 +629,9 @@ app.post('/api/relay/:roomId/meta', express.json({ limit: '16kb' }), async (req,
   if (body.resolution !== undefined) room.resolution = sanitizeResolution(body.resolution);
   if (body.fps !== undefined) room.fps = sanitizeFps(body.fps);
   if (body.optimization !== undefined) room.optimization = sanitizeOptimization(body.optimization);
+  if (body.codec !== undefined) room.codec = sanitizeCodec(body.codec);
+  if (body.surface !== undefined) room.surface = sanitizeSurface(body.surface);
+  if (body.bitrateMode !== undefined) room.bitrateMode = sanitizeBitrateMode(body.bitrateMode);
   if (body.bitrateKbps !== undefined) room.bitrateKbps = sanitizeBitrateKbps(body.bitrateKbps);
   if (body.title !== undefined) room.title = sanitizeShortText(body.title, 80);
 
@@ -633,9 +685,10 @@ app.post(
       return;
     }
 
+    const now = Date.now();
     const room = getOrCreateRoom(roomId, sessionId);
     room.broadcasterUid = user.uid;
-    room.lastBroadcasterAt = Date.now();
+    room.lastBroadcasterAt = now;
     room.mimeType = mimeRaw;
     room.hasAudio = hasAudio;
     if (hasMicHeader !== undefined) {
@@ -650,11 +703,29 @@ app.post(
     if (req.headers['x-optimization'] !== undefined) {
       room.optimization = sanitizeOptimization(req.headers['x-optimization']);
     }
+    if (req.headers['x-codec'] !== undefined) {
+      room.codec = sanitizeCodec(req.headers['x-codec']);
+    }
+    if (req.headers['x-surface'] !== undefined) {
+      room.surface = sanitizeSurface(req.headers['x-surface']);
+    }
+    if (req.headers['x-bitrate-mode'] !== undefined) {
+      room.bitrateMode = sanitizeBitrateMode(req.headers['x-bitrate-mode']);
+    }
     if (req.headers['x-bitrate-kbps'] !== undefined) {
       room.bitrateKbps = sanitizeBitrateKbps(req.headers['x-bitrate-kbps']);
     }
     if (req.headers['x-title'] !== undefined) {
       room.title = safeDecodeHeader(req.headers['x-title'], 80);
+    }
+
+    // Track real measured bitrate over rolling 2s window
+    room.rateWindowBytes += chunk.length;
+    const elapsedMs = now - room.rateWindowStartAt;
+    if (elapsedMs >= 2000) {
+      room.measuredBitrateKbps = Math.round((room.rateWindowBytes * 8) / elapsedMs);
+      room.rateWindowBytes = 0;
+      room.rateWindowStartAt = now;
     }
 
     if (isInit) {
@@ -693,6 +764,7 @@ app.post(
       activeViewers: viewers.length,
       needsReset: room.needsReset,
       currentEpoch: room.currentEpoch,
+      measuredBitrateKbps: room.measuredBitrateKbps,
       viewers,
     });
   }

@@ -6,16 +6,28 @@ export const RELAY_FRAME_RESET = 3;
 export const RELAY_FRAME_PING = 4;
 export const RELAY_FRAME_ENDED = 5;
 
-export type StreamResolution = 'auto' | '480p' | '720p' | '1080p';
+export type StreamResolution = 'auto' | '480p' | '720p' | '1080p' | '1440p';
 export type StreamFps = 15 | 30 | 60;
 export type StreamOptimization = 'balanced' | 'motion' | 'detail';
+export type StreamCodec = 'auto' | 'vp8' | 'vp9' | 'h264';
+export type StreamSurface = 'any' | 'monitor' | 'window' | 'browser';
+export type StreamCursorMode = 'always' | 'motion' | 'never';
+export type StreamBitrateMode = 'auto' | 'low' | 'standard' | 'high' | 'max';
 
 export interface StreamSettings {
   resolution: StreamResolution;
   fps: StreamFps;
   optimization: StreamOptimization;
+  codec: StreamCodec;
+  surface: StreamSurface;
+  cursor: StreamCursorMode;
+  bitrateMode: StreamBitrateMode;
   shareSystemAudio: boolean;
   includeMic: boolean;
+  micDeviceId: string;
+  echoCancellation: boolean;
+  noiseSuppression: boolean;
+  autoGainControl: boolean;
   title: string;
 }
 
@@ -31,9 +43,14 @@ export interface RelayStreamMeta {
   resolution: StreamResolution;
   fps: StreamFps;
   optimization: StreamOptimization;
+  codec: StreamCodec;
+  surface: StreamSurface;
+  bitrateMode: StreamBitrateMode;
   bitrateKbps: number;
+  measuredBitrateKbps: number;
   title: string;
   viewerCount: number;
+  uptimeSeconds: number;
 }
 
 export interface RelayRoomInfoResponse {
@@ -42,13 +59,26 @@ export interface RelayRoomInfoResponse {
   resolution: StreamResolution;
   fps: StreamFps;
   optimization: StreamOptimization;
+  codec: StreamCodec;
+  surface: StreamSurface;
+  bitrateMode: StreamBitrateMode;
   bitrateKbps: number;
+  measuredBitrateKbps: number;
+  uptimeSeconds: number;
   hasAudio: boolean;
   hasMic: boolean;
   title: string;
   viewerCount: number;
   viewers: RelayViewerInfo[];
 }
+
+export interface PlayerStats {
+  bufferSeconds: number;
+  droppedFrames: number;
+  decodedFrames: number;
+}
+
+const SETTINGS_STORAGE_KEY = 'guilda_durin_discord_stream_prefs_v1';
 
 export const STREAM_RESOLUTION_OPTIONS: Array<{
   id: StreamResolution;
@@ -90,48 +120,108 @@ export const STREAM_RESOLUTION_OPTIONS: Array<{
     width: 1920,
     height: 1080,
   },
+  {
+    id: '1440p',
+    label: '1440p QHD',
+    shortLabel: '1440p',
+    detail: '2560 × 1440 · máxima definição',
+    width: 2560,
+    height: 1440,
+  },
 ];
 
 export const STREAM_FPS_OPTIONS: Array<{ id: StreamFps; label: string; detail: string }> = [
-  { id: 15, label: '15 FPS', detail: 'Documentos e navegação' },
+  { id: 15, label: '15 FPS', detail: 'Documentos e leitura' },
   { id: 30, label: '30 FPS', detail: 'Equilíbrio ideal' },
-  { id: 60, label: '60 FPS', detail: 'Jogos e movimento rápido' },
+  { id: 60, label: '60 FPS', detail: 'Jogos e fluidez máxima' },
 ];
 
 export const STREAM_OPTIMIZATION_OPTIONS: Array<{
   id: StreamOptimization;
   label: string;
+  shortLabel: string;
   detail: string;
 }> = [
   {
     id: 'motion',
     label: 'Fluidez (Jogos)',
-    detail: 'Prioriza taxa de quadros suave',
+    shortLabel: 'Fluidez',
+    detail: 'Prioriza FPS suave em movimento',
   },
   {
     id: 'balanced',
     label: 'Equilibrado',
+    shortLabel: 'Equilibrado',
     detail: 'Combina nitidez e fluidez',
   },
   {
     id: 'detail',
     label: 'Nitidez (Texto)',
+    shortLabel: 'Nitidez',
     detail: 'Prioriza leitura de interfaces',
   },
+];
+
+export const STREAM_CODEC_OPTIONS: Array<{
+  id: StreamCodec;
+  label: string;
+  detail: string;
+}> = [
+  { id: 'auto', label: 'Auto', detail: 'Melhor compatibilidade' },
+  { id: 'vp8', label: 'VP8', detail: 'Menor latência' },
+  { id: 'vp9', label: 'VP9', detail: 'Maior compressão' },
+  { id: 'h264', label: 'H.264', detail: 'Aceleração por GPU' },
+];
+
+export const STREAM_SURFACE_OPTIONS: Array<{
+  id: StreamSurface;
+  label: string;
+  detail: string;
+}> = [
+  { id: 'any', label: 'Perguntar', detail: 'Escolha livre' },
+  { id: 'monitor', label: 'Tela inteira', detail: 'Monitor completo' },
+  { id: 'window', label: 'Janela / Jogo', detail: 'Aplicativo específico' },
+  { id: 'browser', label: 'Guia', detail: 'Aba com áudio fácil' },
+];
+
+export const STREAM_CURSOR_OPTIONS: Array<{ id: StreamCursorMode; label: string }> = [
+  { id: 'always', label: 'Sempre visível' },
+  { id: 'motion', label: 'Ao mover' },
+  { id: 'never', label: 'Ocultar cursor' },
+];
+
+export const STREAM_BITRATE_MODE_OPTIONS: Array<{
+  id: StreamBitrateMode;
+  label: string;
+  multiplier: number;
+}> = [
+  { id: 'low', label: 'Baixo', multiplier: 0.65 },
+  { id: 'standard', label: 'Padrão', multiplier: 1.0 },
+  { id: 'auto', label: 'Auto', multiplier: 1.0 },
+  { id: 'high', label: 'Alto', multiplier: 1.35 },
+  { id: 'max', label: 'Máximo', multiplier: 1.75 },
 ];
 
 export const DEFAULT_STREAM_SETTINGS: StreamSettings = {
   resolution: '720p',
   fps: 30,
   optimization: 'motion',
+  codec: 'auto',
+  surface: 'any',
+  cursor: 'always',
+  bitrateMode: 'auto',
   shareSystemAudio: true,
   includeMic: true,
+  micDeviceId: '',
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
   title: '',
 };
 
 export function normalizeResolution(raw: unknown): StreamResolution {
   const val = String(raw ?? '').toLowerCase();
-  if (val === 'auto' || val === '480p' || val === '720p' || val === '1080p') {
+  if (val === 'auto' || val === '480p' || val === '720p' || val === '1080p' || val === '1440p') {
     return val;
   }
   return '720p';
@@ -145,30 +235,100 @@ export function normalizeFps(raw: unknown): StreamFps {
 
 export function normalizeOptimization(raw: unknown): StreamOptimization {
   const val = String(raw ?? '').toLowerCase();
-  if (val === 'balanced' || val === 'motion' || val === 'detail') {
-    return val;
-  }
+  if (val === 'balanced' || val === 'motion' || val === 'detail') return val;
   return 'balanced';
 }
 
+export function normalizeCodec(raw: unknown): StreamCodec {
+  const val = String(raw ?? '').toLowerCase();
+  if (val === 'auto' || val === 'vp8' || val === 'vp9' || val === 'h264') return val;
+  return 'auto';
+}
+
+export function normalizeSurface(raw: unknown): StreamSurface {
+  const val = String(raw ?? '').toLowerCase();
+  if (val === 'any' || val === 'monitor' || val === 'window' || val === 'browser') return val;
+  return 'any';
+}
+
+export function normalizeCursor(raw: unknown): StreamCursorMode {
+  const val = String(raw ?? '').toLowerCase();
+  if (val === 'always' || val === 'motion' || val === 'never') return val;
+  return 'always';
+}
+
+export function normalizeBitrateMode(raw: unknown): StreamBitrateMode {
+  const val = String(raw ?? '').toLowerCase();
+  if (val === 'auto' || val === 'low' || val === 'standard' || val === 'high' || val === 'max') {
+    return val;
+  }
+  return 'auto';
+}
+
+export function loadSavedStreamSettings(): StreamSettings {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return DEFAULT_STREAM_SETTINGS;
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_STREAM_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<StreamSettings>;
+    return {
+      resolution: normalizeResolution(parsed.resolution),
+      fps: normalizeFps(parsed.fps),
+      optimization: normalizeOptimization(parsed.optimization),
+      codec: normalizeCodec(parsed.codec),
+      surface: normalizeSurface(parsed.surface),
+      cursor: normalizeCursor(parsed.cursor),
+      bitrateMode: normalizeBitrateMode(parsed.bitrateMode),
+      shareSystemAudio:
+        typeof parsed.shareSystemAudio === 'boolean' ? parsed.shareSystemAudio : true,
+      includeMic: typeof parsed.includeMic === 'boolean' ? parsed.includeMic : true,
+      micDeviceId: typeof parsed.micDeviceId === 'string' ? parsed.micDeviceId : '',
+      echoCancellation:
+        typeof parsed.echoCancellation === 'boolean' ? parsed.echoCancellation : true,
+      noiseSuppression:
+        typeof parsed.noiseSuppression === 'boolean' ? parsed.noiseSuppression : true,
+      autoGainControl:
+        typeof parsed.autoGainControl === 'boolean' ? parsed.autoGainControl : true,
+      title: typeof parsed.title === 'string' ? parsed.title.slice(0, 80) : '',
+    };
+  } catch {
+    return DEFAULT_STREAM_SETTINGS;
+  }
+}
+
+export function saveStreamSettings(settings: StreamSettings): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Non-blocking preference save.
+  }
+}
+
 export function getResolutionLabel(resolution: StreamResolution): string {
-  return (
-    STREAM_RESOLUTION_OPTIONS.find((opt) => opt.id === resolution)?.shortLabel ?? '720p'
-  );
+  return STREAM_RESOLUTION_OPTIONS.find((opt) => opt.id === resolution)?.shortLabel ?? '720p';
 }
 
 export function getOptimizationLabel(opt: StreamOptimization): string {
   return STREAM_OPTIMIZATION_OPTIONS.find((o) => o.id === opt)?.label ?? 'Equilibrado';
 }
 
+export function getCodecLabel(codec: StreamCodec): string {
+  return STREAM_CODEC_OPTIONS.find((c) => c.id === codec)?.label ?? 'Auto';
+}
+
+export function getSurfaceLabel(surface: StreamSurface): string {
+  return STREAM_SURFACE_OPTIONS.find((s) => s.id === surface)?.label ?? 'Tela';
+}
+
 // Keep Firestore streamingRooms.quality compliant with existing security rules ('auto' | '720p' | '1080p').
 export function mapResolutionToFirestoreQuality(resolution: StreamResolution): StreamQuality {
-  if (resolution === '1080p') return '1080p';
+  if (resolution === '1080p' || resolution === '1440p') return '1080p';
   if (resolution === '720p') return '720p';
   return 'auto';
 }
 
-export function getStreamBitrate(resolution: StreamResolution, fps: StreamFps): number {
+export function getBaseStreamBitrate(resolution: StreamResolution, fps: StreamFps): number {
   if (resolution === '480p') {
     if (fps === 15) return 800_000;
     if (fps === 60) return 1_800_000;
@@ -184,35 +344,62 @@ export function getStreamBitrate(resolution: StreamResolution, fps: StreamFps): 
     if (fps === 60) return 6_000_000;
     return 4_000_000;
   }
+  if (resolution === '1440p') {
+    if (fps === 15) return 4_000_000;
+    if (fps === 60) return 8_500_000;
+    return 6_000_000;
+  }
   // auto
   if (fps === 60) return 2_800_000;
   if (fps === 15) return 1_200_000;
   return 1_800_000;
 }
 
-export function getStreamBitrateKbps(resolution: StreamResolution, fps: StreamFps): number {
-  return Math.round(getStreamBitrate(resolution, fps) / 1000);
+export function getStreamBitrate(
+  resolution: StreamResolution,
+  fps: StreamFps,
+  bitrateMode: StreamBitrateMode = 'auto'
+): number {
+  const base = getBaseStreamBitrate(resolution, fps);
+  const mult =
+    STREAM_BITRATE_MODE_OPTIONS.find((m) => m.id === bitrateMode)?.multiplier ?? 1.0;
+  return Math.max(400_000, Math.min(14_000_000, Math.round(base * mult)));
+}
+
+export function getStreamBitrateKbps(
+  resolution: StreamResolution,
+  fps: StreamFps,
+  bitrateMode: StreamBitrateMode = 'auto'
+): number {
+  return Math.round(getStreamBitrate(resolution, fps, bitrateMode) / 1000);
 }
 
 export function getStreamConstraints(
   resolution: StreamResolution,
-  fps: StreamFps
-): MediaTrackConstraints {
+  fps: StreamFps,
+  surface: StreamSurface = 'any',
+  cursor: StreamCursorMode = 'always'
+): MediaTrackConstraints & { cursor?: StreamCursorMode; displaySurface?: string } {
   const opt =
     STREAM_RESOLUTION_OPTIONS.find((o) => o.id === resolution) ??
     STREAM_RESOLUTION_OPTIONS[2];
-  if (resolution === 'auto') {
-    return {
-      width: { ideal: 1280, max: 1920 },
-      height: { ideal: 720, max: 1080 },
-      frameRate: { ideal: fps, max: fps },
-    };
+  const base: MediaTrackConstraints & { cursor?: StreamCursorMode; displaySurface?: string } =
+    resolution === 'auto'
+      ? {
+          width: { ideal: 1280, max: 1920 },
+          height: { ideal: 720, max: 1080 },
+          frameRate: { ideal: fps, max: fps },
+        }
+      : {
+          width: { ideal: opt.width, max: opt.width },
+          height: { ideal: opt.height, max: opt.height },
+          frameRate: { ideal: fps, max: fps },
+        };
+  if (surface !== 'any') {
+    base.displaySurface = surface;
   }
-  return {
-    width: { ideal: opt.width, max: opt.width },
-    height: { ideal: opt.height, max: opt.height },
-    frameRate: { ideal: fps, max: fps },
-  };
+  base.cursor = cursor;
+  return base;
 }
 
 export function applyTrackOptimization(
@@ -235,21 +422,71 @@ export function applyTrackOptimization(
   }
 }
 
-export function pickRelayMimeType(hasAudio: boolean): string {
+export function isCodecSupported(codec: StreamCodec): boolean {
+  if (codec === 'auto') return true;
+  if (typeof MediaRecorder === 'undefined') return true;
+  if (codec === 'vp8') {
+    return (
+      MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ||
+      MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+    );
+  }
+  if (codec === 'vp9') {
+    return (
+      MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus') ||
+      MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+    );
+  }
+  return (
+    MediaRecorder.isTypeSupported('video/webm;codecs=h264,opus') ||
+    MediaRecorder.isTypeSupported('video/webm;codecs=h264')
+  );
+}
+
+export function pickRelayMimeType(hasAudio: boolean, preferredCodec: StreamCodec = 'auto'): string {
+  const withAudioByCodec: Record<StreamCodec, string[]> = {
+    auto: [
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=h264,opus',
+      'video/webm;codecs=vp8',
+      'video/webm',
+    ],
+    vp8: [
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8',
+      'video/webm',
+    ],
+    vp9: [
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp9',
+      'video/webm',
+    ],
+    h264: [
+      'video/webm;codecs=h264,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=h264',
+      'video/webm',
+    ],
+  };
+
+  const videoOnlyByCodec: Record<StreamCodec, string[]> = {
+    auto: [
+      'video/webm;codecs=vp8',
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=h264',
+      'video/webm',
+    ],
+    vp8: ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'],
+    vp9: ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'],
+    h264: ['video/webm;codecs=h264', 'video/webm;codecs=vp8', 'video/webm'],
+  };
+
   const candidates = hasAudio
-    ? [
-        'video/webm;codecs=vp8,opus',
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=h264,opus',
-        'video/webm;codecs=vp8',
-        'video/webm',
-      ]
-    : [
-        'video/webm;codecs=vp8',
-        'video/webm;codecs=vp9',
-        'video/webm;codecs=h264',
-        'video/webm',
-      ];
+    ? withAudioByCodec[preferredCodec]
+    : videoOnlyByCodec[preferredCodec];
 
   if (typeof MediaRecorder === 'undefined') {
     return candidates[0];
@@ -387,7 +624,12 @@ export async function fetchRelayRoomInfo(
       resolution: normalizeResolution(raw.resolution),
       fps: normalizeFps(raw.fps),
       optimization: normalizeOptimization(raw.optimization),
+      codec: normalizeCodec(raw.codec),
+      surface: normalizeSurface(raw.surface),
+      bitrateMode: normalizeBitrateMode(raw.bitrateMode),
       bitrateKbps: Number(raw.bitrateKbps ?? 2500),
+      measuredBitrateKbps: Math.max(0, Number(raw.measuredBitrateKbps ?? 0)),
+      uptimeSeconds: Math.max(0, Number(raw.uptimeSeconds ?? 0)),
       hasAudio: Boolean(raw.hasAudio),
       hasMic: Boolean(raw.hasMic),
       title: String(raw.title ?? ''),
@@ -414,6 +656,9 @@ export async function postRelayMeta(
     resolution: StreamResolution;
     fps: StreamFps;
     optimization: StreamOptimization;
+    codec: StreamCodec;
+    surface: StreamSurface;
+    bitrateMode: StreamBitrateMode;
     bitrateKbps: number;
     title: string;
   }>
@@ -442,6 +687,7 @@ interface RelayPlayerOptions {
   onStatus: (status: 'connecting' | 'connected' | 'ended' | 'failed', message?: string) => void;
   onAutoplayBlocked: () => void;
   onMeta?: (meta: RelayStreamMeta) => void;
+  onStats?: (stats: PlayerStats) => void;
 }
 
 export interface RelayPlayerHandle {
@@ -459,6 +705,7 @@ export function startRelayPlayer(options: RelayPlayerOptions): RelayPlayerHandle
     onStatus,
     onAutoplayBlocked,
     onMeta,
+    onStats,
   } = options;
   const abortCtrl = new AbortController();
   let stopped = false;
@@ -467,13 +714,12 @@ export function startRelayPlayer(options: RelayPlayerOptions): RelayPlayerHandle
   let objectUrl: string | null = null;
   let currentMimeType = 'video/webm;codecs=vp8,opus';
   let chunkQueue: ArrayBuffer[] = [];
-  let awaitingSourceOpen = false;
   let hasStartedPlayback = false;
+  let statsTimer: number | null = null;
 
   const disposeMediaSource = () => {
     chunkQueue = [];
     sourceBuffer = null;
-    awaitingSourceOpen = false;
     hasStartedPlayback = false;
     if (mediaSource) {
       try {
@@ -525,8 +771,8 @@ export function startRelayPlayer(options: RelayPlayerOptions): RelayPlayerHandle
       if (sourceBuffer.buffered.length > 0 && !videoEl.seeking) {
         const bufStart = sourceBuffer.buffered.start(0);
         const liveEdge = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
-        if (videoEl.currentTime < bufStart || liveEdge - videoEl.currentTime > 2.8) {
-          videoEl.currentTime = Math.max(bufStart, liveEdge - 0.6);
+        if (videoEl.currentTime < bufStart || liveEdge - videoEl.currentTime > 2.6) {
+          videoEl.currentTime = Math.max(bufStart, liveEdge - 0.55);
         }
       }
       if (videoEl.paused) {
@@ -591,13 +837,11 @@ export function startRelayPlayer(options: RelayPlayerOptions): RelayPlayerHandle
     videoEl.srcObject = null;
     videoEl.src = objectUrl;
     videoEl.muted = isMuted();
-    awaitingSourceOpen = true;
 
     ms.addEventListener(
       'sourceopen',
       () => {
         if (stopped || mediaSource !== ms) return;
-        awaitingSourceOpen = false;
         try {
           const sb = ms.addSourceBuffer(currentMimeType);
           sb.mode = 'sequence';
@@ -613,26 +857,6 @@ export function startRelayPlayer(options: RelayPlayerOptions): RelayPlayerHandle
     );
   };
 
-  const handleReset = (mimeType: string) => {
-    if (
-      sourceBuffer &&
-      mediaSource &&
-      mediaSource.readyState === 'open' &&
-      mimeType === currentMimeType &&
-      !awaitingSourceOpen
-    ) {
-      try {
-        if (sourceBuffer.updating) sourceBuffer.abort();
-        chunkQueue = [];
-        sourceBuffer.mode = 'sequence';
-        return;
-      } catch {
-        // Recreate MediaSource below.
-      }
-    }
-    initMediaSource(mimeType);
-  };
-
   const parseMetaFrame = (payload: Uint8Array<ArrayBufferLike>): RelayStreamMeta => {
     try {
       const raw = JSON.parse(new TextDecoder().decode(payload)) as Record<string, unknown>;
@@ -643,9 +867,14 @@ export function startRelayPlayer(options: RelayPlayerOptions): RelayPlayerHandle
         resolution: normalizeResolution(raw.resolution),
         fps: normalizeFps(raw.fps),
         optimization: normalizeOptimization(raw.optimization),
+        codec: normalizeCodec(raw.codec),
+        surface: normalizeSurface(raw.surface),
+        bitrateMode: normalizeBitrateMode(raw.bitrateMode),
         bitrateKbps: Number(raw.bitrateKbps ?? 2500),
+        measuredBitrateKbps: Math.max(0, Number(raw.measuredBitrateKbps ?? 0)),
         title: String(raw.title ?? ''),
         viewerCount: Math.max(0, Number(raw.viewerCount ?? 0)),
+        uptimeSeconds: Math.max(0, Number(raw.uptimeSeconds ?? 0)),
       };
     } catch {
       return {
@@ -655,12 +884,37 @@ export function startRelayPlayer(options: RelayPlayerOptions): RelayPlayerHandle
         resolution: '720p',
         fps: 30,
         optimization: 'balanced',
+        codec: 'auto',
+        surface: 'any',
+        bitrateMode: 'auto',
         bitrateKbps: 2500,
+        measuredBitrateKbps: 0,
         title: '',
         viewerCount: 0,
+        uptimeSeconds: 0,
       };
     }
   };
+
+  if (onStats) {
+    statsTimer = window.setInterval(() => {
+      if (stopped) return;
+      let bufferSeconds = 0;
+      if (sourceBuffer && sourceBuffer.buffered.length > 0) {
+        const edge = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
+        bufferSeconds = Math.max(0, Number((edge - videoEl.currentTime).toFixed(2)));
+      }
+      const quality =
+        typeof videoEl.getVideoPlaybackQuality === 'function'
+          ? videoEl.getVideoPlaybackQuality()
+          : null;
+      onStats({
+        bufferSeconds,
+        droppedFrames: quality ? quality.droppedVideoFrames : 0,
+        decodedFrames: quality ? quality.totalVideoFrames : 0,
+      });
+    }, 1000);
+  }
 
   const run = async () => {
     onStatus('connecting');
@@ -744,11 +998,8 @@ export function startRelayPlayer(options: RelayPlayerOptions): RelayPlayerHandle
           if (type === RELAY_FRAME_RESET) {
             const meta = parseMetaFrame(payload);
             onMeta?.(meta);
-            if (!mediaSource) {
-              initMediaSource(meta.mimeType);
-            } else {
-              handleReset(meta.mimeType);
-            }
+            // Recreate MediaSource cleanly on epoch reset so Chromium never freezes on a new EBML init header.
+            initMediaSource(meta.mimeType);
             continue;
           }
           if (type === RELAY_FRAME_CHUNK) {
@@ -780,6 +1031,7 @@ export function startRelayPlayer(options: RelayPlayerOptions): RelayPlayerHandle
   return {
     stop: () => {
       stopped = true;
+      if (statsTimer !== null) window.clearInterval(statsTimer);
       abortCtrl.abort();
       disposeMediaSource();
     },
