@@ -86,6 +86,22 @@
       },
       "required": ["ownerUid", "familyName", "characterName", "bdoClass", "rank", "ap", "aap", "dp", "gs", "focus", "isPublic", "updatedAt"]
     },
+    "MemberAvatar": {
+      "title": "MemberAvatar",
+      "description": "Foto de perfil otimizada de um membro da Guilda Durin (independente da patente); gerenciável pelo proprietário e pelo administrador",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dataUrl": { "type": "string", "minLength": 64, "maxLength": 220000, "pattern": "^data:image/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$" },
+        "mimeType": { "type": "string", "enum": ["image/webp", "image/jpeg", "image/png"] },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "sizeBytes": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "dataUrl", "mimeType", "width", "height", "sizeBytes", "isPublic", "updatedAt"]
+    },
     "GuildEvent": {
       "title": "GuildEvent",
       "description": "Crônica pública de evento da galeria da Guilda Durin",
@@ -334,6 +350,10 @@
     "/members/{memberId}": {
       "schema": { "$ref": "#/entities/GuildMember" },
       "description": "Elenco público de membros da Guilda Durin sem PII"
+    },
+    "/memberAvatars/{avatarId}": {
+      "schema": { "$ref": "#/entities/MemberAvatar" },
+      "description": "Fotos de perfil dos membros da Guilda Durin (independente da patente), editáveis pelo dono da ficha ou pelo administrador"
     },
     "/events/{eventId}": {
       "schema": { "$ref": "#/entities/GuildEvent" },

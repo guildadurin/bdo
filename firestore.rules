@@ -169,6 +169,40 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidMemberAvatar(data) {
+      return data.keys().hasAll([
+        'ownerUid',
+        'dataUrl',
+        'mimeType',
+        'width',
+        'height',
+        'sizeBytes',
+        'isPublic',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerUid',
+        'dataUrl',
+        'mimeType',
+        'width',
+        'height',
+        'sizeBytes',
+        'isPublic',
+        'updatedAt'
+      ]) &&
+      data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+      data.dataUrl is string &&
+      data.dataUrl.size() >= 64 &&
+      data.dataUrl.size() <= 220000 &&
+      data.dataUrl.matches('^data:image/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$') &&
+      data.mimeType is string && data.mimeType in ['image/webp', 'image/jpeg', 'image/png'] &&
+      data.width is int && data.width >= 1 && data.width <= 512 &&
+      data.height is int && data.height >= 1 && data.height <= 512 &&
+      data.sizeBytes is int && data.sizeBytes >= 50 && data.sizeBytes <= 160000 &&
+      data.isPublic is bool &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidEvent(data) {
       return data.keys().hasAll([
         'authorUid',
@@ -837,12 +871,47 @@ service cloud.firestore {
               'gs',
               'focus',
               'bio',
+              'avatarUrl',
               'updatedAt'
             ])
           )
         );
       allow delete: if isValidId(memberId) && isVerifiedUser() && (
         existing().ownerUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /memberAvatars/{avatarId} {
+      allow get: if isValidId(avatarId) && existing().isPublic == true;
+      allow list: if resource.data.isPublic == true;
+      allow create: if isVerifiedUser() &&
+        isValidId(avatarId) &&
+        isValidMemberAvatar(incoming()) &&
+        incoming().isPublic == true &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isApprovedUser() && incoming().ownerUid == request.auth.uid)
+        );
+      allow update: if isVerifiedUser() &&
+        isValidId(avatarId) &&
+        isValidMemberAvatar(incoming()) &&
+        incoming().isPublic == true &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().ownerUid == request.auth.uid && incoming().ownerUid == existing().ownerUid)
+        ) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerUid',
+          'dataUrl',
+          'mimeType',
+          'width',
+          'height',
+          'sizeBytes',
+          'isPublic',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(avatarId) && isVerifiedUser() && (
+        isAdmin() || existing().ownerUid == request.auth.uid
       );
     }
 

@@ -47,7 +47,12 @@ import {
   type MemberRank,
   type PlayFocus,
 } from '../lib/guildData';
-import { makeMediaRef, UPLOAD_PROFILES, uploadSiteMedia } from '../lib/mediaUpload';
+import {
+  cleanupOldMemberAvatar,
+  fetchMemberAvatarMap,
+  resolveMemberAvatarUrl,
+  uploadMemberAvatar,
+} from '../lib/memberAvatars';
 import { OrnateFrame } from './OrnateFrame';
 
 type FocusFilter = 'Todos' | PlayFocus;
@@ -86,7 +91,8 @@ function LeadershipRankRing(rank: MemberRank): string {
   if (rank === 'Mestre') return 'border-[#f0d28a] shadow-[0_0_24px_rgba(240,210,138,0.28)]';
   if (rank === 'Assistente') return 'border-[#e6c678]/85 shadow-[0_0_18px_rgba(230,198,120,0.2)]';
   if (rank === 'Conselheiro') return 'border-[#d9b45f]/80 shadow-[0_0_14px_rgba(217,180,95,0.16)]';
-  return 'border-[#c9a14a]/70';
+  if (rank === 'Oficial') return 'border-[#c9a14a]/70';
+  return 'border-[#c9a14a]/35';
 }
 
 function MemberAvatar({
@@ -133,8 +139,9 @@ interface MembersPageProps {
 
 export function MembersPage({ onNavigate }: MembersPageProps) {
   const { user, authReady, isAdmin, signInWithGoogle, familyName: savedFamily } = useAuth();
-  const { pages, resolveUrl, registerUploadedMedia } = useSiteContent();
+  const { pages, resolveUrl, removeUploadedMedia } = useSiteContent();
   const [members, setMembers] = useState<GuildMemberRecord[]>([]);
+  const [memberAvatarMap, setMemberAvatarMap] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
@@ -155,7 +162,11 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [removingAvatarId, setRemovingAvatarId] = useState<string | null>(null);
   const avatarFileRef = useRef<HTMLInputElement | null>(null);
+
+  const getAvatarSrc = (rawUrl?: string) =>
+    resolveMemberAvatarUrl(rawUrl, memberAvatarMap, resolveUrl);
 
   useEffect(() => {
     if (!authReady) return;
@@ -225,12 +236,17 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const q = query(
-        collection(db, 'members'),
-        where('isPublic', '==', true),
-        limit(100)
-      );
-      const snap = await getDocs(q);
+      const [membersRes, avatarsRes] = await Promise.allSettled([
+        getDocs(query(collection(db, 'members'), where('isPublic', '==', true), limit(100))),
+        fetchMemberAvatarMap(),
+      ]);
+      if (avatarsRes.status === 'fulfilled') {
+        setMemberAvatarMap(avatarsRes.value);
+      }
+      if (membersRes.status === 'rejected') {
+        throw membersRes.reason;
+      }
+      const snap = membersRes.value;
       const rows: GuildMemberRecord[] = snap.docs.map((d) => {
         const data = d.data();
         return {
@@ -403,20 +419,34 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
     setSaving(true);
     try {
       if (editingMember && !editingMember.isLocalBaseline) {
+        const previousAvatarUrl = editingMember.avatarUrl ?? '';
         const docRef = doc(db, 'members', editingMember.id);
         await updateDoc(docRef, {
           familyName: family,
           characterName: charName,
           bdoClass: form.bdoClass,
-          ...(isAdmin ? { rank: safeRank, avatarUrl: cleanAvatarUrl } : {}),
+          ...(isAdmin ? { rank: safeRank } : {}),
           ap,
           aap,
           dp,
           gs,
           focus: form.focus,
           bio,
+          avatarUrl: cleanAvatarUrl,
           updatedAt: serverTimestamp(),
         });
+        if (previousAvatarUrl && previousAvatarUrl !== cleanAvatarUrl) {
+          await cleanupOldMemberAvatar(previousAvatarUrl, {
+            isAdmin,
+            onRemoveSiteMedia: removeUploadedMedia,
+            onRemoveMemberAvatar: (id) =>
+              setMemberAvatarMap((prev) => {
+                const next = { ...prev };
+                delete next[id];
+                return next;
+              }),
+          });
+        }
       } else {
         if (!canRegisterMember) {
           setFormError('Sua candidatura precisa ser aprovada pelo administrador para cadastrar sua ficha.');
@@ -437,7 +467,7 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
           gs,
           focus: form.focus,
           bio,
-          ...(isAdmin && cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
+          ...(cleanAvatarUrl ? { avatarUrl: cleanAvatarUrl } : {}),
           isPublic: true,
           updatedAt: serverTimestamp(),
         });
@@ -453,11 +483,57 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
     }
   };
 
+  const handleQuickRemoveAvatar = async (member: GuildMemberRecord) => {
+    if (!user || member.isLocalBaseline || !member.avatarUrl) return;
+    if (!isAdmin && member.ownerUid !== user.uid) return;
+    const oldAvatarUrl = member.avatarUrl;
+    setRemovingAvatarId(member.id);
+    try {
+      await updateDoc(doc(db, 'members', member.id), {
+        avatarUrl: '',
+        updatedAt: serverTimestamp(),
+      });
+      await cleanupOldMemberAvatar(oldAvatarUrl, {
+        isAdmin,
+        onRemoveSiteMedia: removeUploadedMedia,
+        onRemoveMemberAvatar: (id) =>
+          setMemberAvatarMap((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          }),
+      });
+      setMembers((prev) =>
+        prev.map((m) => (m.id === member.id ? { ...m, avatarUrl: undefined } : m))
+      );
+      setSelectedMember((prev) =>
+        prev && prev.id === member.id ? { ...prev, avatarUrl: undefined } : prev
+      );
+      audioEngine.playSfx('click');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `members/${member.id}`);
+    } finally {
+      setRemovingAvatarId(null);
+    }
+  };
+
   const handleDeleteMember = async (member: GuildMemberRecord) => {
     if (!user || member.isLocalBaseline) return;
     if (!isAdmin && member.ownerUid !== user.uid) return;
     try {
       await deleteDoc(doc(db, 'members', member.id));
+      if (member.avatarUrl) {
+        await cleanupOldMemberAvatar(member.avatarUrl, {
+          isAdmin,
+          onRemoveSiteMedia: removeUploadedMedia,
+          onRemoveMemberAvatar: (id) =>
+            setMemberAvatarMap((prev) => {
+              const next = { ...prev };
+              delete next[id];
+              return next;
+            }),
+        });
+      }
       audioEngine.playSfx('click');
       setSelectedMember(null);
       await loadMembers();
@@ -757,7 +833,7 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
 
               <div className="p-5 md:p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {leadershipMembers.map((member) => {
-                  const avatarSrc = member.avatarUrl ? resolveUrl(member.avatarUrl, '') : '';
+                  const avatarSrc = getAvatarSrc(member.avatarUrl);
                   const isMaster = member.rank === 'Mestre';
                   return (
                     <div
@@ -802,7 +878,7 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
                         </span>
                       </div>
 
-                      {isAdmin && !member.isLocalBaseline && (
+                      {(isAdmin || (user && member.ownerUid === user.uid)) && !member.isLocalBaseline && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -812,7 +888,7 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
                           className="mt-3 w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 border border-[#c9a14a]/32 text-[11px] text-[#e6c678] hover:border-[#e6c678] hover:bg-[#c9a14a]/10 transition-colors cursor-pointer"
                         >
                           <Upload className="w-3 h-3" />
-                          {member.avatarUrl ? 'Trocar foto / editar' : 'Adicionar foto de perfil'}
+                          {member.avatarUrl ? 'Alterar foto / editar' : 'Adicionar foto de perfil'}
                         </button>
                       )}
                     </div>
@@ -849,43 +925,65 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#c9a14a]/12 text-sm">
-                    {regularMembers.map((member) => (
-                      <tr
-                        key={member.id}
-                        onClick={() => {
-                          audioEngine.playSfx('open');
-                          setSelectedMember(member);
-                        }}
-                        className="hover:bg-[#c9a14a]/[0.06] transition-colors cursor-pointer"
-                      >
-                        <td className="py-4 px-5 font-medium text-[#f2ece1] whitespace-nowrap">
-                          {member.familyName}
-                        </td>
-                        <td className="py-4 px-4 text-[#cfc6b6] whitespace-nowrap">
-                          {member.characterName}
-                          <span className="text-[#847a6b] mx-2">·</span>
-                          <span className="text-[#a69c8c]">{member.bdoClass}</span>
-                        </td>
-                        <td className="py-4 px-4 whitespace-nowrap text-[#bfb5a5]">
-                          {member.rank}
-                        </td>
-                        <td className="py-4 px-4 text-[#a69c8c] whitespace-nowrap">
-                          {member.focus}
-                        </td>
-                        <td className="py-4 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
-                          {member.ap}
-                        </td>
-                        <td className="py-4 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
-                          {member.aap}
-                        </td>
-                        <td className="py-4 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
-                          {member.dp}
-                        </td>
-                        <td className="py-4 px-5 text-right font-mono font-semibold tabular-nums text-[#e6c678]">
-                          {member.gs}
-                        </td>
-                      </tr>
-                    ))}
+                    {regularMembers.map((member) => {
+                      const avatarSrc = getAvatarSrc(member.avatarUrl);
+                      const canEditRow = Boolean(
+                        user && !member.isLocalBaseline && (isAdmin || member.ownerUid === user.uid)
+                      );
+                      return (
+                        <tr
+                          key={member.id}
+                          onClick={() => {
+                            audioEngine.playSfx('open');
+                            setSelectedMember(member);
+                          }}
+                          className="hover:bg-[#c9a14a]/[0.06] transition-colors cursor-pointer"
+                        >
+                          <td className="py-3.5 px-5 font-medium text-[#f2ece1] whitespace-nowrap">
+                            <div className="flex items-center gap-3">
+                              <MemberAvatar member={member} resolvedUrl={avatarSrc} size="sm" />
+                              <span>{member.familyName}</span>
+                              {canEditRow && (
+                                <button
+                                  type="button"
+                                  title="Editar ficha ou foto de perfil"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditModal(member);
+                                  }}
+                                  className="ml-1 p-1 text-[#c9a14a]/75 hover:text-[#e6c678] cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 text-[#cfc6b6] whitespace-nowrap">
+                            {member.characterName}
+                            <span className="text-[#847a6b] mx-2">·</span>
+                            <span className="text-[#a69c8c]">{member.bdoClass}</span>
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap text-[#bfb5a5]">
+                            {member.rank}
+                          </td>
+                          <td className="py-3.5 px-4 text-[#a69c8c] whitespace-nowrap">
+                            {member.focus}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
+                            {member.ap}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
+                            {member.aap}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono tabular-nums text-[#cfc6b6]">
+                            {member.dp}
+                          </td>
+                          <td className="py-3.5 px-5 text-right font-mono font-semibold tabular-nums text-[#e6c678]">
+                            {member.gs}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -915,13 +1013,11 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
               <OrnateFrame className="p-7 bg-[#14110d]">
                 <div className="flex items-start justify-between gap-4 mb-5">
                   <div className="flex items-center gap-4">
-                    {(isLeadershipRank(selectedMember.rank) || selectedMember.avatarUrl) && (
-                      <MemberAvatar
-                        member={selectedMember}
-                        resolvedUrl={selectedMember.avatarUrl ? resolveUrl(selectedMember.avatarUrl, '') : ''}
-                        size="lg"
-                      />
-                    )}
+                    <MemberAvatar
+                      member={selectedMember}
+                      resolvedUrl={getAvatarSrc(selectedMember.avatarUrl)}
+                      size="lg"
+                    />
                     <div>
                       <p className="text-xs text-[#c9a14a] mb-1">
                         {selectedMember.rank} · {selectedMember.focus}
@@ -976,14 +1072,29 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
                 </p>
 
                 {user && !selectedMember.isLocalBaseline && (isAdmin || selectedMember.ownerUid === user.uid) && (
-                  <div className="flex items-center justify-end gap-3 pt-4 border-t border-[#c9a14a]/16">
+                  <div className="flex flex-wrap items-center justify-end gap-2.5 pt-4 border-t border-[#c9a14a]/16">
+                    {selectedMember.avatarUrl && (
+                      <button
+                        type="button"
+                        disabled={removingAvatarId === selectedMember.id}
+                        onClick={() => void handleQuickRemoveAvatar(selectedMember)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#e07a7a] border border-[#9e2424]/45 hover:bg-[#9e2424]/18 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {removingAvatarId === selectedMember.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        Excluir foto
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleDeleteMember(selectedMember)}
                       className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#e07a7a] border border-[#9e2424]/50 hover:bg-[#9e2424]/20 transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      Remover
+                      Remover ficha
                     </button>
                     <button
                       type="button"
@@ -991,7 +1102,7 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
                       className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#c9a14a] text-[#090807] hover:bg-[#e6c678] transition-colors cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
-                      Editar ficha
+                      Editar ficha / foto
                     </button>
                   </div>
                 )}
@@ -1151,88 +1262,88 @@ export function MembersPage({ onNavigate }: MembersPageProps) {
                     </div>
                   </div>
 
-                  {isAdmin && isLeadershipRank(form.rank) && (
-                    <div className="p-4 border border-[#c9a14a]/28 bg-[#0f0c09] space-y-3">
-                      <label className="block text-xs text-[#e6c678]">
-                        Foto de perfil ({form.rank})
-                      </label>
-                      <div className="flex items-center gap-4">
-                        <MemberAvatar
-                          member={{
-                            familyName: form.familyName || 'D',
-                            rank: form.rank,
-                            avatarUrl: form.avatarUrl,
+                  <div className="p-4 border border-[#c9a14a]/28 bg-[#0f0c09] space-y-3">
+                    <label className="block text-xs text-[#e6c678]">
+                      Foto de perfil (disponível para todas as patentes)
+                    </label>
+                    <div className="flex items-center gap-4">
+                      <MemberAvatar
+                        member={{
+                          familyName: form.familyName || 'D',
+                          rank: form.rank,
+                          avatarUrl: form.avatarUrl,
+                        }}
+                        resolvedUrl={getAvatarSrc(form.avatarUrl)}
+                        size="md"
+                      />
+                      <div className="flex-1 space-y-2 min-w-0">
+                        <input
+                          ref={avatarFileRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (ev) => {
+                            const file = ev.target.files?.[0];
+                            ev.target.value = '';
+                            if (!file || !user) return;
+                            setFormError(null);
+                            setUploadingAvatar(true);
+                            try {
+                              const ownerUid =
+                                editingMember && !editingMember.isLocalBaseline
+                                  ? editingMember.ownerUid || user.uid
+                                  : user.uid;
+                              const uploaded = await uploadMemberAvatar({ ownerUid, file });
+                              setMemberAvatarMap((prev) => ({
+                                ...prev,
+                                [uploaded.id]: uploaded.dataUrl,
+                              }));
+                              setForm((prev) => ({ ...prev, avatarUrl: uploaded.refUrl }));
+                              audioEngine.playSfx('confirm');
+                            } catch (err) {
+                              setFormError(
+                                err instanceof Error ? err.message : 'Falha ao enviar foto de perfil.'
+                              );
+                            } finally {
+                              setUploadingAvatar(false);
+                            }
                           }}
-                          resolvedUrl={form.avatarUrl ? resolveUrl(form.avatarUrl, '') : ''}
-                          size="md"
                         />
-                        <div className="flex-1 space-y-2">
-                          <input
-                            ref={avatarFileRef}
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={async (ev) => {
-                              const file = ev.target.files?.[0];
-                              ev.target.value = '';
-                              if (!file || !user || !isAdmin) return;
-                              setFormError(null);
-                              setUploadingAvatar(true);
-                              try {
-                                const rec = await uploadSiteMedia({
-                                  slotId: `mbr_av_${editingMember?.id ?? Date.now()}`,
-                                  file,
-                                  uid: user.uid,
-                                  profile: UPLOAD_PROFILES.avatar,
-                                });
-                                registerUploadedMedia(rec);
-                                setForm((prev) => ({ ...prev, avatarUrl: makeMediaRef(rec.id) }));
-                                audioEngine.playSfx('confirm');
-                              } catch (err) {
-                                setFormError(
-                                  err instanceof Error ? err.message : 'Falha ao enviar foto de perfil.'
-                                );
-                              } finally {
-                                setUploadingAvatar(false);
-                              }
-                            }}
-                          />
-                          <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={uploadingAvatar}
+                            onClick={() => avatarFileRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] cursor-pointer disabled:opacity-50"
+                          >
+                            {uploadingAvatar ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" />
+                            )}
+                            {uploadingAvatar ? 'Enviando...' : 'Fazer upload'}
+                          </button>
+                          {form.avatarUrl && (
                             <button
                               type="button"
-                              disabled={uploadingAvatar}
-                              onClick={() => avatarFileRef.current?.click()}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] cursor-pointer disabled:opacity-50"
+                              onClick={() => setForm((prev) => ({ ...prev, avatarUrl: '' }))}
+                              className="px-2.5 py-1.5 border border-[#9e2424]/45 text-xs text-[#e07a7a] hover:bg-[#9e2424]/20 cursor-pointer"
                             >
-                              {uploadingAvatar ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Upload className="w-3.5 h-3.5" />
-                              )}
-                              {uploadingAvatar ? 'Enviando...' : 'Fazer upload'}
+                              Remover foto
                             </button>
-                            {form.avatarUrl && (
-                              <button
-                                type="button"
-                                onClick={() => setForm((prev) => ({ ...prev, avatarUrl: '' }))}
-                                className="px-2.5 py-1.5 border border-[#9e2424]/45 text-xs text-[#e07a7a] hover:bg-[#9e2424]/20 cursor-pointer"
-                              >
-                                Remover foto
-                              </button>
-                            )}
-                          </div>
-                          <input
-                            type="text"
-                            maxLength={500}
-                            placeholder="ou cole https://..."
-                            value={form.avatarUrl}
-                            onChange={(e) => setForm({ ...form, avatarUrl: e.target.value })}
-                            className="w-full px-3 py-1.5 bg-[#090807] border border-[#c9a14a]/24 text-xs text-[#f2ece1]"
-                          />
+                          )}
                         </div>
+                        <input
+                          type="text"
+                          maxLength={500}
+                          placeholder="ou cole https://..."
+                          value={form.avatarUrl}
+                          onChange={(e) => setForm({ ...form, avatarUrl: e.target.value })}
+                          className="w-full px-3 py-1.5 bg-[#090807] border border-[#c9a14a]/24 text-xs text-[#f2ece1]"
+                        />
                       </div>
                     </div>
-                  )}
+                  </div>
 
                   <div>
                     <label className="block text-xs text-[#c9a14a] mb-1.5">

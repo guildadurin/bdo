@@ -72,6 +72,12 @@ import {
   readSiteConfigJsonFile,
   uploadSiteMedia,
 } from '../lib/mediaUpload';
+import {
+  cleanupOldMemberAvatar,
+  fetchMemberAvatarMap,
+  resolveMemberAvatarUrl,
+  uploadMemberAvatar,
+} from '../lib/memberAvatars';
 import { EventAlbumSection } from './EventAlbumSection';
 import { MediaUploadField } from './MediaUploadField';
 import { OrnateFrame } from './OrnateFrame';
@@ -172,6 +178,10 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [mDp, setMDp] = useState('390');
   const [mBio, setMBio] = useState('');
   const [mAvatarUrl, setMAvatarUrl] = useState('');
+  const [memberAvatarMap, setMemberAvatarMap] = useState<Record<string, string>>({});
+
+  const getMemberAvatarSrc = (raw?: string) =>
+    resolveMemberAvatarUrl(raw, memberAvatarMap, resolveUrl);
 
   // Events admin state
   const [eventsList, setEventsList] = useState<GuildEventRecord[]>([]);
@@ -486,9 +496,16 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const loadMembersAdmin = async () => {
     setLoadingMembers(true);
     try {
-      const snap = await getDocs(
-        query(collection(db, 'members'), where('isPublic', '==', true), limit(100))
-      );
+      const [membersRes, avatarsRes] = await Promise.allSettled([
+        getDocs(query(collection(db, 'members'), where('isPublic', '==', true), limit(100))),
+        fetchMemberAvatarMap(),
+      ]);
+
+      if (membersRes.status === 'rejected') {
+        throw membersRes.reason;
+      }
+
+      const snap = membersRes.value;
       setMembersList(
         snap.docs.map((d) => {
           const data = d.data();
@@ -510,6 +527,10 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           };
         })
       );
+
+      if (avatarsRes.status === 'fulfilled') {
+        setMemberAvatarMap(avatarsRes.value);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, 'members');
     } finally {
@@ -788,6 +809,10 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     const gs = GS_FORMULA(ap, aap, dp);
     const cleanAvatar = mAvatarUrl.trim().slice(0, 500);
 
+    const previousAvatarUrl = memberEditId
+      ? membersList.find((x) => x.id === memberEditId)?.avatarUrl ?? ''
+      : '';
+
     setSaving(true);
     try {
       if (memberEditId) {
@@ -824,6 +849,21 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           updatedAt: serverTimestamp(),
         });
       }
+
+      if (previousAvatarUrl && previousAvatarUrl !== cleanAvatar) {
+        await cleanupOldMemberAvatar(previousAvatarUrl, {
+          isAdmin: true,
+          onRemoveSiteMedia: removeUploadedMedia,
+          onRemoveMemberAvatar: (id) => {
+            setMemberAvatarMap((prev) => {
+              const next = { ...prev };
+              delete next[id];
+              return next;
+            });
+          },
+        });
+      }
+
       resetMemberForm();
       await loadMembersAdmin();
       flashOk('Ficha de membro salva.');
@@ -834,10 +874,54 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     }
   };
 
+  const handleQuickRemoveMemberAvatar = async (member: GuildMemberRecord) => {
+    if (!isAdmin || !member.avatarUrl) return;
+    try {
+      await updateDoc(doc(db, 'members', member.id), {
+        avatarUrl: '',
+        updatedAt: serverTimestamp(),
+      });
+      await cleanupOldMemberAvatar(member.avatarUrl, {
+        isAdmin: true,
+        onRemoveSiteMedia: removeUploadedMedia,
+        onRemoveMemberAvatar: (id) => {
+          setMemberAvatarMap((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        },
+      });
+      if (memberEditId === member.id) {
+        setMAvatarUrl('');
+      }
+      setMembersList((prev) =>
+        prev.map((m) => (m.id === member.id ? { ...m, avatarUrl: '' } : m))
+      );
+      flashOk('Foto de perfil removida.');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `members/${member.id}`);
+    }
+  };
+
   const handleDeleteMember = async (id: string) => {
     if (!isAdmin) return;
+    const target = membersList.find((x) => x.id === id);
     try {
       await deleteDoc(doc(db, 'members', id));
+      if (target?.avatarUrl) {
+        await cleanupOldMemberAvatar(target.avatarUrl, {
+          isAdmin: true,
+          onRemoveSiteMedia: removeUploadedMedia,
+          onRemoveMemberAvatar: (avatarId) => {
+            setMemberAvatarMap((prev) => {
+              const next = { ...prev };
+              delete next[avatarId];
+              return next;
+            });
+          },
+        });
+      }
       await loadMembersAdmin();
       flashOk('Membro removido do registro.');
     } catch (error) {
@@ -2286,91 +2370,93 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   className="px-3 py-2 bg-[#0c0a08] border border-[#c9a14a]/28 text-xs font-mono text-[#f2ece1]"
                 />
               </div>
-              {isLeadershipRank(mRank) && (
-                <div className="p-3 border border-[#c9a14a]/28 bg-[#0f0c09] space-y-2.5">
-                  <p className="text-[11px] text-[#e6c678]">Foto de perfil ({mRank})</p>
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-full overflow-hidden border border-[#e6c678]/65 bg-[#1a1510] flex items-center justify-center shrink-0">
-                      {mAvatarUrl && resolveUrl(mAvatarUrl, '') ? (
-                        <img
-                          src={resolveUrl(mAvatarUrl, '')}
-                          alt="Prévia do avatar"
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <span className="font-display text-base text-[#e6c678]">
-                          {(mFamily.trim()[0] ?? 'D').toUpperCase()}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex-1 space-y-1.5 min-w-0">
-                      <input
-                        ref={memberAvatarFileRef}
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={async (ev) => {
-                          const file = ev.target.files?.[0];
-                          ev.target.value = '';
-                          if (!file || !user) return;
-                          setNotice(null);
-                          setUploadingMemberAvatar(true);
-                          try {
-                            const rec = await uploadSiteMedia({
-                              slotId: `mbr_av_${memberEditId ?? Date.now()}`,
-                              file,
-                              uid: user.uid,
-                              profile: UPLOAD_PROFILES.avatar,
-                            });
-                            registerUploadedMedia(rec);
-                            setMAvatarUrl(makeMediaRef(rec.id));
-                            flashOk('Foto de perfil enviada. Clique em Salvar/Atualizar.');
-                          } catch (err) {
-                            flashErr(
-                              err instanceof Error ? err.message : 'Erro ao enviar foto de perfil.'
-                            );
-                          } finally {
-                            setUploadingMemberAvatar(false);
-                          }
-                        }}
+              <div className="p-3 border border-[#c9a14a]/28 bg-[#0f0c09] space-y-2.5">
+                <p className="text-[11px] text-[#e6c678]">Foto de perfil (todas as patentes)</p>
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-full overflow-hidden border border-[#e6c678]/65 bg-[#1a1510] flex items-center justify-center shrink-0">
+                    {mAvatarUrl && getMemberAvatarSrc(mAvatarUrl) ? (
+                      <img
+                        src={getMemberAvatarSrc(mAvatarUrl)}
+                        alt="Prévia do avatar"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
                       />
-                      <div className="flex flex-wrap gap-1.5">
+                    ) : (
+                      <span className="font-display text-base text-[#e6c678]">
+                        {(mFamily.trim()[0] ?? 'D').toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-1.5 min-w-0">
+                    <input
+                      ref={memberAvatarFileRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (ev) => {
+                        const file = ev.target.files?.[0];
+                        ev.target.value = '';
+                        if (!file || !user) return;
+                        setNotice(null);
+                        setUploadingMemberAvatar(true);
+                        try {
+                          const targetMember = memberEditId
+                            ? membersList.find((x) => x.id === memberEditId)
+                            : undefined;
+                          const uploaded = await uploadMemberAvatar({
+                            ownerUid: targetMember?.ownerUid || user.uid,
+                            file,
+                          });
+                          setMemberAvatarMap((prev) => ({
+                            ...prev,
+                            [uploaded.id]: uploaded.dataUrl,
+                          }));
+                          setMAvatarUrl(uploaded.refUrl);
+                          flashOk('Foto de perfil enviada. Clique em Salvar/Atualizar.');
+                        } catch (err) {
+                          flashErr(
+                            err instanceof Error ? err.message : 'Erro ao enviar foto de perfil.'
+                          );
+                        } finally {
+                          setUploadingMemberAvatar(false);
+                        }
+                      }}
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={uploadingMemberAvatar}
+                        onClick={() => memberAvatarFileRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#c9a14a] text-[#090807] text-[11px] font-semibold hover:bg-[#e6c678] cursor-pointer disabled:opacity-50"
+                      >
+                        {uploadingMemberAvatar ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Upload className="w-3 h-3" />
+                        )}
+                        {uploadingMemberAvatar ? 'Enviando...' : 'Upload'}
+                      </button>
+                      {mAvatarUrl && (
                         <button
                           type="button"
-                          disabled={uploadingMemberAvatar}
-                          onClick={() => memberAvatarFileRef.current?.click()}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#c9a14a] text-[#090807] text-[11px] font-semibold hover:bg-[#e6c678] cursor-pointer disabled:opacity-50"
+                          onClick={() => setMAvatarUrl('')}
+                          className="px-2 py-1.5 border border-[#9e2424]/45 text-[11px] text-[#e07a7a] cursor-pointer"
                         >
-                          {uploadingMemberAvatar ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Upload className="w-3 h-3" />
-                          )}
-                          {uploadingMemberAvatar ? 'Enviando...' : 'Upload'}
+                          Remover
                         </button>
-                        {mAvatarUrl && (
-                          <button
-                            type="button"
-                            onClick={() => setMAvatarUrl('')}
-                            className="px-2 py-1.5 border border-[#9e2424]/45 text-[11px] text-[#e07a7a] cursor-pointer"
-                          >
-                            Remover
-                          </button>
-                        )}
-                      </div>
-                      <input
-                        type="text"
-                        maxLength={500}
-                        placeholder="ou URL personalizada"
-                        value={mAvatarUrl}
-                        onChange={(e) => setMAvatarUrl(e.target.value)}
-                        className="w-full px-2.5 py-1 bg-[#0c0a08] border border-[#c9a14a]/24 text-[11px] text-[#f2ece1]"
-                      />
+                      )}
                     </div>
+                    <input
+                      type="text"
+                      maxLength={500}
+                      placeholder="ou URL personalizada"
+                      value={mAvatarUrl}
+                      onChange={(e) => setMAvatarUrl(e.target.value)}
+                      className="w-full px-2.5 py-1 bg-[#0c0a08] border border-[#c9a14a]/24 text-[11px] text-[#f2ece1]"
+                    />
                   </div>
                 </div>
-              )}
+              </div>
               <textarea
                 rows={2}
                 maxLength={240}
@@ -2431,27 +2517,29 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             ) : (
               <div className="divide-y divide-[#c9a14a]/14">
                 {membersList.map((m) => {
-                  const avatarSrc = m.avatarUrl ? resolveUrl(m.avatarUrl, '') : '';
+                  const avatarSrc = getMemberAvatarSrc(m.avatarUrl);
                   const isLeader = isLeadershipRank(m.rank);
                   return (
                   <div key={m.id} className="py-3 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      {isLeader && (
-                        <div className="w-9 h-9 rounded-full overflow-hidden border border-[#e6c678]/65 bg-[#1a1510] flex items-center justify-center shrink-0">
-                          {avatarSrc ? (
-                            <img
-                              src={avatarSrc}
-                              alt={`Foto de ${m.familyName}`}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <span className="font-display text-xs text-[#e6c678]">
-                              {(m.familyName.trim()[0] ?? 'D').toUpperCase()}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                      <div
+                        className={`w-9 h-9 rounded-full overflow-hidden border bg-[#1a1510] flex items-center justify-center shrink-0 ${
+                          isLeader ? 'border-[#e6c678]/65' : 'border-[#c9a14a]/35'
+                        }`}
+                      >
+                        {avatarSrc ? (
+                          <img
+                            src={avatarSrc}
+                            alt={`Foto de ${m.familyName}`}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span className="font-display text-xs text-[#e6c678]">
+                            {(m.familyName.trim()[0] ?? 'D').toUpperCase()}
+                          </span>
+                        )}
+                      </div>
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-[#f2ece1] truncate">
                           {m.familyName} · {m.characterName}
@@ -2462,11 +2550,22 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                         </p>
                       </div>
                     </div>
-                    <div className="flex gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {m.avatarUrl && (
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickRemoveMemberAvatar(m)}
+                          className="px-2 py-1.5 border border-[#9e2424]/45 text-[11px] text-[#e07a7a] hover:bg-[#9e2424]/15 cursor-pointer whitespace-nowrap"
+                          title="Excluir foto de perfil"
+                        >
+                          Excluir foto
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => startEditMember(m)}
                         className="p-2 border border-[#c9a14a]/25 text-[#e6c678] cursor-pointer"
+                        title="Editar membro / foto"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
@@ -2474,6 +2573,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                         type="button"
                         onClick={() => void handleDeleteMember(m.id)}
                         className="p-2 border border-[#9e2424]/45 text-[#e07a7a] cursor-pointer"
+                        title="Excluir membro"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
