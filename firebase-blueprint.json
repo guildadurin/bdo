@@ -323,10 +323,10 @@
     },
     "StreamingRoom": {
       "title": "StreamingRoom",
-      "description": "Sala de transmissão de tela em tempo real da Guilda Durin (sala-1, sala-2 ou sala-3), uso restrito a candidaturas aprovadas",
+      "description": "Sala de transmissão de tela em tempo real da Guilda Durin (sala-1, sala-2, sala-3 ou auditorio), uso restrito a candidaturas aprovadas",
       "type": "object",
       "properties": {
-        "roomId": { "type": "string", "enum": ["sala-1", "sala-2", "sala-3"] },
+        "roomId": { "type": "string", "enum": ["sala-1", "sala-2", "sala-3", "auditorio"] },
         "label": { "type": "string", "minLength": 2, "maxLength": 40 },
         "subtitle": { "type": "string", "minLength": 2, "maxLength": 60 },
         "isLive": { "type": "boolean" },
@@ -474,11 +474,11 @@
     },
     "StreamingRoomPresence": {
       "title": "StreamingRoomPresence",
-      "description": "Presença pública (entre aprovados) de usuários que estão usando a Sala 1, Sala 2 ou Sala 3",
+      "description": "Presença pública (entre aprovados) de usuários que estão usando Sala 1, Sala 2, Sala 3 ou Auditório",
       "type": "object",
       "properties": {
         "participantUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "roomId": { "type": "string", "enum": ["sala-1", "sala-2", "sala-3"] },
+        "roomId": { "type": "string", "enum": ["sala-1", "sala-2", "sala-3", "auditorio"] },
         "role": { "type": "string", "enum": ["broadcaster", "viewer"] },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "familyName": { "type": "string", "minLength": 1, "maxLength": 40 },
@@ -547,7 +547,7 @@
     },
     "/streamingRooms/{roomId}": {
       "schema": { "$ref": "#/entities/StreamingRoom" },
-      "description": "Estado das três salas de transmissão de tela em tempo real (sala-1, sala-2 e sala-3); uso restrito a aprovados e administradores"
+      "description": "Estado das salas de transmissão de tela em tempo real (sala-1, sala-2, sala-3 e auditorio); uso restrito a aprovados e administradores"
     },
     "/streamingRooms/{roomId}/viewers/{viewerUid}": {
       "schema": { "$ref": "#/entities/StreamingViewer" },
@@ -583,7 +583,7 @@
     },
     "/streamingRoomPresence/{participantUid}": {
       "schema": { "$ref": "#/entities/StreamingRoomPresence" },
-      "description": "Perfis dos usuários presentes na Sala 1, Sala 2 e Sala 3 (sem dados privados de WebRTC)"
+      "description": "Perfis dos usuários presentes na Sala 1, Sala 2, Sala 3 e Auditório (sem dados privados de WebRTC)"
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },

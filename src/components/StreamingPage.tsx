@@ -42,6 +42,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { audioEngine } from '../lib/audio';
 import { db } from '../lib/firebase';
 import {
+  ALL_STREAMING_ROOMS,
+  AUDITORIUM_ROOM_META,
   STREAMING_ROOMS,
   type AfkPresenceRecord,
   type AuditoriumVoiceRecord,
@@ -149,6 +151,7 @@ export function StreamingPage({
     'sala-1': makeEmptyRoom(STREAMING_ROOMS[0]),
     'sala-2': makeEmptyRoom(STREAMING_ROOMS[1]),
     'sala-3': makeEmptyRoom(STREAMING_ROOMS[2]),
+    auditorio: makeEmptyRoom(AUDITORIUM_ROOM_META),
   });
 
   // Live Discord-style metadata from central server (/api/relay/:roomId/info)
@@ -238,7 +241,7 @@ export function StreamingPage({
   broadcastSessionIdRef.current = broadcastSessionId;
 
   const selectedRoomMeta = useMemo(
-    () => STREAMING_ROOMS.find((r) => r.id === selectedRoomId) ?? STREAMING_ROOMS[0],
+    () => ALL_STREAMING_ROOMS.find((r) => r.id === selectedRoomId) ?? STREAMING_ROOMS[0],
     [selectedRoomId]
   );
   const selectedRoom = rooms[selectedRoomId];
@@ -439,7 +442,7 @@ export function StreamingPage({
   const presencePendingOpsRef = useRef(0);
   const presenceQueueRef = useRef<Promise<void>>(Promise.resolve());
 
-  // Subscribe to Sala 1, Sala 2, and Sala 3 participant presence
+  // Subscribe to Sala 1, Sala 2, Sala 3, and Auditório participant presence
   useEffect(() => {
     if (!canUseRooms || !user) {
       setRoomPresence([]);
@@ -452,11 +455,12 @@ export function StreamingPage({
       'sala-1': [],
       'sala-2': [],
       'sala-3': [],
+      auditorio: [],
     };
     const loadedRooms = new Set<StreamingRoomId>();
     const currentUid = user.uid;
 
-    const unsubscribes = STREAMING_ROOMS.map((meta) => {
+    const unsubscribes = ALL_STREAMING_ROOMS.map((meta) => {
       const q = query(
         collection(db, 'streamingRoomPresence'),
         where('roomId', '==', meta.id),
@@ -490,10 +494,11 @@ export function StreamingPage({
             ...docsByRoom['sala-1'],
             ...docsByRoom['sala-2'],
             ...docsByRoom['sala-3'],
+            ...docsByRoom.auditorio,
           ];
           setRoomPresence(merged);
 
-          if (loadedRooms.size === STREAMING_ROOMS.length) {
+          if (loadedRooms.size === ALL_STREAMING_ROOMS.length) {
             presenceLoadedRef.current = true;
             if (presencePendingOpsRef.current === 0) {
               hasMyRoomPresenceRef.current = merged.some(
@@ -535,11 +540,13 @@ export function StreamingPage({
       'sala-1': [],
       'sala-2': [],
       'sala-3': [],
+      auditorio: [],
     };
     const seenByRoom: Record<StreamingRoomId, Set<string>> = {
       'sala-1': new Set(),
       'sala-2': new Set(),
       'sala-3': new Set(),
+      auditorio: new Set(),
     };
 
     for (const p of roomPresence) {
@@ -549,7 +556,7 @@ export function StreamingPage({
       }
     }
 
-    for (const meta of STREAMING_ROOMS) {
+    for (const meta of ALL_STREAMING_ROOMS) {
       const room = rooms[meta.id];
       if (room.isLive && room.broadcasterUid && !seenByRoom[meta.id].has(room.broadcasterUid)) {
         seenByRoom[meta.id].add(room.broadcasterUid);
@@ -565,7 +572,23 @@ export function StreamingPage({
       }
     }
 
-    for (const meta of STREAMING_ROOMS) {
+    // Merge active voice participants into Auditório presence strip without duplicates
+    for (const v of auditoriumVoice) {
+      if (!seenByRoom.auditorio.has(v.participantUid)) {
+        seenByRoom.auditorio.add(v.participantUid);
+        grouped.auditorio.push({
+          participantUid: v.participantUid,
+          roomId: 'auditorio',
+          role: 'viewer',
+          displayName: v.displayName || 'Membro',
+          familyName: v.familyName || v.displayName || 'Membro',
+          joinedAt: v.joinedAt ?? null,
+          updatedAt: v.updatedAt ?? null,
+        });
+      }
+    }
+
+    for (const meta of ALL_STREAMING_ROOMS) {
       grouped[meta.id].sort((a, b) => {
         if (a.role !== b.role) return a.role === 'broadcaster' ? -1 : 1;
         return (a.familyName || a.displayName).localeCompare(
@@ -576,7 +599,7 @@ export function StreamingPage({
     }
 
     return grouped;
-  }, [roomPresence, rooms]);
+  }, [roomPresence, rooms, auditoriumVoice]);
 
   const isMeAfkRef = useRef(isMeAfk);
   isMeAfkRef.current = isMeAfk;
@@ -720,6 +743,7 @@ export function StreamingPage({
         'sala-1': makeEmptyRoom(STREAMING_ROOMS[0]),
         'sala-2': makeEmptyRoom(STREAMING_ROOMS[1]),
         'sala-3': makeEmptyRoom(STREAMING_ROOMS[2]),
+        auditorio: makeEmptyRoom(AUDITORIUM_ROOM_META),
       });
       return;
     }
@@ -733,12 +757,15 @@ export function StreamingPage({
             'sala-1': prev['sala-1'] ?? makeEmptyRoom(STREAMING_ROOMS[0]),
             'sala-2': prev['sala-2'] ?? makeEmptyRoom(STREAMING_ROOMS[1]),
             'sala-3': prev['sala-3'] ?? makeEmptyRoom(STREAMING_ROOMS[2]),
+            auditorio: prev.auditorio ?? makeEmptyRoom(AUDITORIUM_ROOM_META),
           };
           for (const d of snap.docs) {
             const data = d.data();
             const rid = String(data.roomId ?? d.id) as StreamingRoomId;
-            if (rid !== 'sala-1' && rid !== 'sala-2' && rid !== 'sala-3') continue;
-            const meta = STREAMING_ROOMS.find((m) => m.id === rid) ?? STREAMING_ROOMS[0];
+            if (rid !== 'sala-1' && rid !== 'sala-2' && rid !== 'sala-3' && rid !== 'auditorio') {
+              continue;
+            }
+            const meta = ALL_STREAMING_ROOMS.find((m) => m.id === rid) ?? STREAMING_ROOMS[0];
             next[rid] = {
               roomId: rid,
               label: String(data.label ?? meta.label),
@@ -776,7 +803,7 @@ export function StreamingPage({
       return;
     }
 
-    const liveIds = STREAMING_ROOMS.map((m) => m.id).filter((id) => rooms[id].isLive);
+    const liveIds = ALL_STREAMING_ROOMS.map((m) => m.id).filter((id) => rooms[id].isLive);
     if (liveIds.length === 0) {
       setLiveRoomInfo({});
       return;
@@ -1026,7 +1053,7 @@ export function StreamingPage({
       }
 
       if (targetRoomId && user) {
-        const meta = STREAMING_ROOMS.find((r) => r.id === targetRoomId) ?? STREAMING_ROOMS[0];
+        const meta = ALL_STREAMING_ROOMS.find((r) => r.id === targetRoomId) ?? STREAMING_ROOMS[0];
         try {
           await updateDoc(doc(db, 'streamingRooms', targetRoomId), {
             isLive: false,
@@ -1530,7 +1557,7 @@ export function StreamingPage({
       };
 
       const sessionId = makeSessionId();
-      const meta = STREAMING_ROOMS.find((r) => r.id === selectedRoomId) ?? STREAMING_ROOMS[0];
+      const meta = ALL_STREAMING_ROOMS.find((r) => r.id === selectedRoomId) ?? STREAMING_ROOMS[0];
       const displayName = (user.displayName ?? 'Membro').trim().slice(0, 60) || 'Membro';
       const family =
         (familyName || displayName.split(/\s+/)[0] || 'Durin').trim().slice(0, 40) || 'Durin';
@@ -1630,7 +1657,7 @@ export function StreamingPage({
     setViewerStatus('connecting');
     setAutoplayBlocked(false);
     syncMyRoomPresence(roomId, 'viewer');
-    const watchMeta = STREAMING_ROOMS.find((r) => r.id === roomId) ?? STREAMING_ROOMS[0];
+    const watchMeta = ALL_STREAMING_ROOMS.find((r) => r.id === roomId) ?? STREAMING_ROOMS[0];
     void removeFromAfkIfPresent(watchMeta.label);
   };
 
@@ -1933,7 +1960,7 @@ export function StreamingPage({
 
     if (alreadyInRoom && !needsPresenceSync) return;
 
-    const meta = STREAMING_ROOMS.find((r) => r.id === roomId) ?? STREAMING_ROOMS[0];
+    const meta = ALL_STREAMING_ROOMS.find((r) => r.id === roomId) ?? STREAMING_ROOMS[0];
     audioEngine.playSfx('nav');
     setSelectedRoomId(roomId);
     setSelectedChannel(roomId);
@@ -1949,12 +1976,7 @@ export function StreamingPage({
   };
 
   const handleSelectAuditorium = () => {
-    if (selectedChannel === 'auditorio') return;
-    audioEngine.playSfx('nav');
-    setSelectedChannel('auditorio');
-    setSettingsPopoverOpen(false);
-    setNotice(null);
-    leaveMyRoomPresence();
+    handleSelectRoom('auditorio');
   };
 
   const enteringAfkRef = useRef(false);
@@ -2153,7 +2175,7 @@ export function StreamingPage({
             Streaming e Call
           </h1>
           <p className="text-sm md:text-base text-[#bfb5a5] max-w-2xl">
-            Salas 1, 2 e 3 com transmissão de tela pelo servidor central da guilda (480p, 720p ou 1080p em 15, 30 ou 60 FPS), áudio da tela e microfone com controle instantâneo, Auditório por áudio/chat e sala Jogador AFK. Funciona entre qualquer rede ou operadora.
+            Salas 1, 2, 3 e Auditório com transmissão de tela no padrão Discord Web pelo servidor central da guilda (Auto, 480p, 720p, 1080p ou 1440p em 15, 30 ou 60 FPS), áudio da tela e microfone com controle instantâneo, Auditório por áudio/imagens/texto e sala Jogador AFK. Funciona entre qualquer rede ou operadora.
           </p>
         </div>
 
@@ -2350,63 +2372,156 @@ export function StreamingPage({
                 <p className="px-1 pb-2 text-[11px] tracking-[0.14em] text-[#9c9282]">
                   Sala de Convívio
                 </p>
-                <button
-                  type="button"
-                  onClick={handleSelectAuditorium}
-                  className={`w-full text-left p-3 border transition-colors cursor-pointer ${
-                    selectedChannel === 'auditorio'
-                      ? 'bg-[#19140e] border-[#c9a14a]/55'
-                      : 'bg-[#110f0c] border-[#c9a14a]/12 hover:border-[#c9a14a]/35'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Headphones
-                        className={`w-4 h-4 shrink-0 ${
-                          selectedChannel === 'auditorio' || auditoriumVoice.length > 0
-                            ? 'text-[#e6c678]'
-                            : 'text-[#8f8574]'
-                        }`}
-                      />
-                      <span className="font-medium text-sm text-[#f2ece1] truncate">
-                        Auditório
-                      </span>
-                    </div>
+                {(() => {
+                  const audRoom = rooms.auditorio;
+                  const audInfo = liveRoomInfo.auditorio;
+                  const isMyAudBroadcast = isBroadcasting && broadcastRoomId === 'auditorio';
+                  const isMyAudWatch = isWatching && watchingRoomId === 'auditorio';
+                  const audMembers = roomPresenceByRoom.auditorio ?? [];
+                  const audResLabel = audInfo?.isLive
+                    ? `${getResolutionLabel(audInfo.resolution)} · ${audInfo.fps}fps`
+                    : getResolutionLabel(audRoom.quality);
 
-                    {!canUseRooms ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-[#9c9282] whitespace-nowrap shrink-0">
-                        <Lock className="w-3 h-3 text-[#c9a14a]" />
-                        Restrito
-                      </span>
-                    ) : auditoriumVoice.length > 0 ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#e6c678] whitespace-nowrap shrink-0 tabular-nums">
-                        <Users className="w-3 h-3" />
-                        {auditoriumVoice.length}
-                      </span>
-                    ) : (
-                      <span className="text-[11px] text-[#7e7566] whitespace-nowrap shrink-0">
-                        Livre
-                      </span>
-                    )}
-                  </div>
+                  return (
+                    <button
+                      type="button"
+                      onClick={handleSelectAuditorium}
+                      className={`w-full text-left p-3 border transition-colors cursor-pointer ${
+                        selectedChannel === 'auditorio'
+                          ? 'bg-[#19140e] border-[#c9a14a]/55'
+                          : 'bg-[#110f0c] border-[#c9a14a]/12 hover:border-[#c9a14a]/35'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Headphones
+                            className={`w-4 h-4 shrink-0 ${
+                              audRoom.isLive
+                                ? 'text-[#e05858]'
+                                : selectedChannel === 'auditorio' || auditoriumVoice.length > 0
+                                  ? 'text-[#e6c678]'
+                                  : 'text-[#8f8574]'
+                            }`}
+                          />
+                          <span className="font-medium text-sm text-[#f2ece1] truncate">
+                            Auditório
+                          </span>
+                        </div>
 
-                  <p className="text-xs text-[#9c9282] truncate mb-2">
-                    Áudio, imagens e texto
-                  </p>
+                        {!canUseRooms ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#9c9282] whitespace-nowrap shrink-0">
+                            <Lock className="w-3 h-3 text-[#c9a14a]" />
+                            Restrito
+                          </span>
+                        ) : audRoom.isLive ? (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#f09a9a] whitespace-nowrap shrink-0">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#e05858] animate-pulse" />
+                            Ao vivo
+                          </span>
+                        ) : auditoriumVoice.length > 0 ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#e6c678] whitespace-nowrap shrink-0 tabular-nums">
+                            <Users className="w-3 h-3" />
+                            {auditoriumVoice.length}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-[#7e7566] whitespace-nowrap shrink-0">
+                            Livre
+                          </span>
+                        )}
+                      </div>
 
-                  <div className="flex items-center gap-2 text-[11px] text-[#7e7566] tabular-nums">
-                    {!canUseRooms ? (
-                      <span>Somente aprovados</span>
-                    ) : auditoriumVoice.length > 0 ? (
-                      <span className="text-[#e6c678]">
-                        {auditoriumVoice.length}{' '}
-                        {auditoriumVoice.length === 1 ? 'membro em voz' : 'membros em voz'}
-                      </span>
-                    ) : (
-                      <span>Conversa aberta da guilda</span>
-                    )}
-                  </div>
-                </button>
+                      <p className="text-xs text-[#9c9282] truncate mb-2">
+                        Transmissão, áudio, imagens e texto
+                      </p>
+
+                      <div className="flex items-center gap-2 text-[11px] text-[#bfb5a5] tabular-nums">
+                        {!canUseRooms ? (
+                          <span className="text-[#7e7566]">Somente aprovados</span>
+                        ) : audRoom.isLive ? (
+                          <>
+                            <span className="truncate text-[#e6c678]">
+                              {isMyAudBroadcast
+                                ? 'Você transmitindo'
+                                : audRoom.broadcasterFamily || audRoom.broadcasterName}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="shrink-0">{audResLabel}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="shrink-0 inline-flex items-center gap-1">
+                              <Users className="w-3 h-3" />
+                              {Math.max(
+                                audRoom.viewerCount,
+                                audInfo?.viewerCount ?? 0,
+                                audMembers.length
+                              )}
+                            </span>
+                          </>
+                        ) : auditoriumVoice.length > 0 ? (
+                          <span className="text-[#e6c678]">
+                            {auditoriumVoice.length}{' '}
+                            {auditoriumVoice.length === 1 ? 'membro em voz' : 'membros em voz'}
+                          </span>
+                        ) : (
+                          <span className="text-[#7e7566]">
+                            {audMembers.length > 0
+                              ? `${audMembers.length} ${
+                                  audMembers.length === 1 ? 'perfil na sala' : 'perfis na sala'
+                                }`
+                              : 'Pronta para transmitir e conversar'}
+                          </span>
+                        )}
+                      </div>
+
+                      {canUseRooms && audMembers.length > 0 && (
+                        <div className="mt-2 pt-2 border-t border-[#c9a14a]/12 flex items-center gap-2">
+                          <div className="flex items-center -space-x-2">
+                            {audMembers.slice(0, 4).map((member) => {
+                              const memberProfile = profiles[member.participantUid];
+                              const avatarSrc =
+                                memberProfile?.avatarDataUrl ||
+                                (user && member.participantUid === user.uid
+                                  ? user.photoURL || undefined
+                                  : undefined);
+                              const label =
+                                memberProfile?.familyName ||
+                                member.familyName ||
+                                member.displayName ||
+                                'Membro';
+                              return (
+                                <AvatarCircle
+                                  key={member.participantUid}
+                                  src={avatarSrc}
+                                  name={label}
+                                  size="xs"
+                                  speaking={member.role === 'broadcaster'}
+                                  className="ring-1 ring-[#110f0c]"
+                                />
+                              );
+                            })}
+                            {audMembers.length > 4 && (
+                              <span className="w-7 h-7 rounded-full bg-[#1b1610] border border-[#c9a14a]/35 ring-1 ring-[#110f0c] text-[10px] text-[#e6c678] flex items-center justify-center tabular-nums">
+                                +{audMembers.length - 4}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-[#9c9282] truncate">
+                            {audMembers.length === 1
+                              ? audMembers[0].participantUid === user?.uid
+                                ? 'Você na sala'
+                                : profiles[audMembers[0].participantUid]?.familyName ||
+                                  audMembers[0].familyName ||
+                                  audMembers[0].displayName
+                              : `${audMembers.length} membros`}
+                          </span>
+                        </div>
+                      )}
+
+                      {isMyAudWatch && (
+                        <p className="mt-1.5 text-[11px] text-[#e6c678]">Assistindo agora</p>
+                      )}
+                    </button>
+                  );
+                })()}
 
                 {/* Fifth room: Jogador AFK (Silent presence only) */}
                 <button
@@ -2470,9 +2585,7 @@ export function StreamingPage({
             </div>
 
             {/* Live Viewer List (Server-Authoritative, shown to Broadcaster) */}
-            {selectedChannel !== 'auditorio' &&
-              selectedChannel !== 'afk' &&
-              isBroadcasterOfSelected && (
+            {selectedChannel !== 'afk' && isBroadcasterOfSelected && (
                 <div className="px-4 py-3 border-t border-[#c9a14a]/16 flex-1 min-h-0 overflow-y-auto">
                   <div className="flex items-center justify-between text-xs text-[#a69c8c] mb-2">
                     <span>Assistindo agora</span>
@@ -2528,7 +2641,7 @@ export function StreamingPage({
                     {isBroadcasting ? 'Transmitindo' : 'Assistindo'}
                   </p>
                   <p className="text-[11px] text-[#d6cec0] truncate tabular-nums">
-                    {(STREAMING_ROOMS.find((r) => r.id === (isBroadcasting ? broadcastRoomId : watchingRoomId))?.label ??
+                    {(ALL_STREAMING_ROOMS.find((r) => r.id === (isBroadcasting ? broadcastRoomId : watchingRoomId))?.label ??
                       'Sala')}{' '}
                     · {getResolutionLabel(displayedResolution)} {displayedFps}fps
                   </p>
@@ -2607,74 +2720,9 @@ export function StreamingPage({
             </div>
           </aside>
 
-          {/* Main Stage: Auditório OR Jogador AFK OR Discord Web Streaming Room */}
+          {/* Main Stage: Jogador AFK OR Discord Web Streaming Room (Sala 1, 2, 3, and Auditório) */}
           <div className="flex flex-col bg-[#090807] min-w-0">
-            {selectedChannel === 'auditorio' ? (
-              canUseRooms ? (
-                <AuditoriumRoom
-                  profiles={profiles}
-                  voiceParticipants={auditoriumVoice}
-                  isMeAfk={isMeAfk}
-                  onOpenProfileModal={() => setProfileModalOpen(true)}
-                  onNotice={flashNotice}
-                />
-              ) : (
-                <div className="flex-1 flex flex-col items-center justify-center px-6 py-16 text-center space-y-5">
-                  <div className="w-14 h-14 border border-[#c9a14a]/35 bg-[#120f0b] flex items-center justify-center">
-                    <Lock className="w-7 h-7 text-[#e6c678]" />
-                  </div>
-                  {!user ? (
-                    <>
-                      <div className="space-y-2 max-w-lg">
-                        <p className="font-display text-2xl font-semibold text-[#f2ece1]">
-                          Auditório restrito a membros aprovados
-                        </p>
-                        <p className="text-sm text-[#a69c8c]">
-                          Entre com sua conta Google aprovada para conversar por áudio, imagens e texto no Auditório da Guilda Durin.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={signingIn}
-                        onClick={() => void signInWithGoogle()}
-                        className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
-                        Entrar com Google
-                      </button>
-                    </>
-                  ) : checkingApproval ? (
-                    <div className="flex items-center justify-center gap-2.5 text-sm text-[#bfb5a5]">
-                      <Loader2 className="w-4 h-4 animate-spin text-[#c9a14a]" />
-                      <span>Verificando sua aprovação...</span>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="space-y-2 max-w-lg">
-                        <p className="font-display text-2xl font-semibold text-[#f2ece1]">
-                          Candidatura ainda não aprovada
-                        </p>
-                        <p className="text-sm text-[#a69c8c]">
-                          Somente membros com a candidatura aprovada pelo administrador podem acessar o Auditório.
-                        </p>
-                      </div>
-                      {onNavigate && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            audioEngine.playSfx('nav');
-                            onNavigate('recrutamento');
-                          }}
-                          className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer"
-                        >
-                          Ir para Recrutamento
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
-              )
-            ) : selectedChannel === 'afk' ? (
+            {selectedChannel === 'afk' ? (
               canUseRooms ? (
                 <AfkRoom
                   participants={afkParticipants}
@@ -2737,6 +2785,139 @@ export function StreamingPage({
                   )}
                 </div>
               )
+            ) : selectedChannel === 'auditorio' && !canUseRooms ? (
+              <div className="flex-1 flex flex-col items-center justify-center px-6 py-16 text-center space-y-5">
+                <div className="w-14 h-14 border border-[#c9a14a]/35 bg-[#120f0b] flex items-center justify-center">
+                  <Lock className="w-7 h-7 text-[#e6c678]" />
+                </div>
+                {!user ? (
+                  <>
+                    <div className="space-y-2 max-w-lg">
+                      <p className="font-display text-2xl font-semibold text-[#f2ece1]">
+                        Auditório restrito a membros aprovados
+                      </p>
+                      <p className="text-sm text-[#a69c8c]">
+                        Entre com sua conta Google aprovada para transmitir tela e conversar por áudio, imagens e texto no Auditório da Guilda Durin.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={signingIn}
+                      onClick={() => void signInWithGoogle()}
+                      className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+                      Entrar com Google
+                    </button>
+                  </>
+                ) : checkingApproval ? (
+                  <div className="flex items-center justify-center gap-2.5 text-sm text-[#bfb5a5]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#c9a14a]" />
+                    <span>Verificando sua aprovação...</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2 max-w-lg">
+                      <p className="font-display text-2xl font-semibold text-[#f2ece1]">
+                        Candidatura ainda não aprovada
+                      </p>
+                      <p className="text-sm text-[#a69c8c]">
+                        Somente membros com a candidatura aprovada pelo administrador podem acessar o Auditório.
+                      </p>
+                    </div>
+                    {onNavigate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          audioEngine.playSfx('nav');
+                          onNavigate('recrutamento');
+                        }}
+                        className="inline-flex items-center gap-2 px-6 py-3 bg-[#c9a14a] text-[#090807] text-sm font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer"
+                      >
+                        Ir para Recrutamento
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : selectedChannel === 'auditorio' &&
+              !selectedRoom.isLive &&
+              !isBroadcasterOfSelected &&
+              !isViewerOfSelected ? (
+              <>
+                {/* Compact Discord Web Go Live Header inside idle Auditório */}
+                <div className="px-4 md:px-6 py-3 border-b border-[#c9a14a]/18 bg-[#120f0b] flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#e6c678]">
+                        <MonitorUp className="w-3.5 h-3.5" />
+                        Transmissão de tela (Discord Web)
+                      </span>
+                      <span className="text-[11px] text-[#9c9282] tabular-nums">
+                        {getResolutionLabel(streamSettings.resolution)} · {streamSettings.fps} FPS ·{' '}
+                        {getCodecLabel(streamSettings.codec)} · ~
+                        {(
+                          getStreamBitrateKbps(
+                            streamSettings.resolution,
+                            streamSettings.fps,
+                            streamSettings.bitrateMode
+                          ) / 1000
+                        ).toFixed(1)}{' '}
+                        Mbps
+                      </span>
+                    </div>
+                    {(roomPresenceByRoom.auditorio ?? []).length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] text-[#9c9282] inline-flex items-center gap-1">
+                          <Users className="w-3 h-3 text-[#c9a14a]" />
+                          {(roomPresenceByRoom.auditorio ?? []).length} na sala:
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(roomPresenceByRoom.auditorio ?? []).slice(0, 6).map((member) => {
+                            const memberProfile = profiles[member.participantUid];
+                            const isSelf = Boolean(user && member.participantUid === user.uid);
+                            const avatarSrc =
+                              memberProfile?.avatarDataUrl ||
+                              (isSelf ? user?.photoURL || undefined : undefined);
+                            const label =
+                              memberProfile?.familyName ||
+                              member.familyName ||
+                              member.displayName ||
+                              'Membro';
+                            return (
+                              <span
+                                key={member.participantUid}
+                                className="inline-flex items-center gap-1.5 pr-2 pl-0.5 py-0.5 bg-[#0b0907] border border-[#c9a14a]/16 text-[11px] text-[#d6cec0]"
+                              >
+                                <AvatarCircle src={avatarSrc} name={label} size="xs" />
+                                <span className="truncate max-w-[110px]">
+                                  {label}
+                                  {isSelf ? ' (você)' : ''}
+                                </span>
+                              </span>
+                            );
+                          })}
+                          {(roomPresenceByRoom.auditorio ?? []).length > 6 && (
+                            <span className="text-[11px] text-[#9c9282] tabular-nums">
+                              +{(roomPresenceByRoom.auditorio ?? []).length - 6}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!canShareScreen}
+                    onClick={openGoLiveModal}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#c9a14a] text-[#090807] text-xs font-semibold hover:bg-[#e6c678] transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <MonitorUp className="w-4 h-4" />
+                    Compartilhar Tela
+                  </button>
+                </div>
+              </>
             ) : (
               <>
                 {/* Stage Top Header */}
@@ -3106,7 +3287,7 @@ export function StreamingPage({
                               {selectedRoomMeta.label} pronta para transmitir
                             </p>
                             <p className="text-sm text-[#a69c8c]">
-                              Clique em Compartilhar Tela para escolher resolução (480p, 720p ou 1080p), FPS (15, 30 ou 60), otimização de jogo/texto e áudio — igual ao Discord Web.
+                              Clique em Compartilhar Tela para escolher resolução (Auto, 480p, 720p, 1080p ou 1440p), FPS (15, 30 ou 60), codec, bitrate, otimização de jogo/texto e áudio — igual ao Discord Web.
                             </p>
                           </div>
 
@@ -3429,6 +3610,30 @@ export function StreamingPage({
                   </div>
                 </div>
               </>
+            )}
+
+            {/* Single stable mount for Auditório voice, images, and text so starting/stopping streams or Theater Mode never drops voice */}
+            {selectedChannel === 'auditorio' && canUseRooms && (
+              <div
+                className={
+                  theaterMode
+                    ? 'hidden'
+                    : selectedRoom.isLive || isBroadcasterOfSelected || isViewerOfSelected
+                      ? 'border-t border-[#c9a14a]/22'
+                      : ''
+                }
+              >
+                <AuditoriumRoom
+                  embeddedUnderStream={Boolean(
+                    selectedRoom.isLive || isBroadcasterOfSelected || isViewerOfSelected
+                  )}
+                  profiles={profiles}
+                  voiceParticipants={auditoriumVoice}
+                  isMeAfk={isMeAfk}
+                  onOpenProfileModal={() => setProfileModalOpen(true)}
+                  onNotice={flashNotice}
+                />
+              </div>
             )}
           </div>
         </div>

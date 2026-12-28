@@ -489,12 +489,14 @@ export function AuditoriumRoom({
   profiles,
   voiceParticipants,
   isMeAfk = false,
+  embeddedUnderStream = false,
   onOpenProfileModal,
   onNotice,
 }: {
   profiles: Record<string, UserProfileRecord>;
   voiceParticipants: AuditoriumVoiceRecord[];
   isMeAfk?: boolean;
+  embeddedUnderStream?: boolean;
   onOpenProfileModal: () => void;
   onNotice?: (type: 'ok' | 'err', text: string) => void;
 }) {
@@ -1385,7 +1387,9 @@ export function AuditoriumRoom({
 
   return (
     <div
-      className="flex flex-col flex-1 min-h-[600px] max-h-[760px] bg-[#090807] relative"
+      className={`flex flex-col flex-1 bg-[#090807] relative ${
+        embeddedUnderStream ? 'min-h-[440px] max-h-[580px]' : 'min-h-[520px] max-h-[680px]'
+      }`}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}

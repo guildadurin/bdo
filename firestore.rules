@@ -655,7 +655,7 @@ service cloud.firestore {
         'isPublic',
         'updatedAt'
       ]) &&
-      data.roomId is string && data.roomId == roomId && data.roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+      data.roomId is string && data.roomId == roomId && data.roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
       data.label is string && data.label.size() >= 2 && data.label.size() <= 40 &&
       data.subtitle is string && data.subtitle.size() >= 2 && data.subtitle.size() <= 60 &&
       data.isLive is bool &&
@@ -923,7 +923,7 @@ service cloud.firestore {
         'updatedAt'
       ]) &&
       data.participantUid is string && data.participantUid == participantUid && data.participantUid.size() <= 128 &&
-      data.roomId is string && data.roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+      data.roomId is string && data.roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
       data.role is string && data.role in ['broadcaster', 'viewer'] &&
       data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
       data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 40 &&
@@ -1403,18 +1403,18 @@ service cloud.firestore {
     }
 
     match /streamingRooms/{roomId} {
-      allow get: if isValidId(roomId) && roomId in ['sala-1', 'sala-2', 'sala-3'] && existing().isPublic == true && (isAdmin() || isApprovedUser());
+      allow get: if isValidId(roomId) && roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] && existing().isPublic == true && (isAdmin() || isApprovedUser());
       allow list: if resource.data.isPublic == true && (isAdmin() || isApprovedUser());
       allow create: if isVerifiedUser() &&
         isValidId(roomId) &&
-        roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+        roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
         isValidStreamingRoom(incoming(), roomId) &&
         incoming().isPublic == true &&
         incoming().updatedAt == request.time &&
         (isAdmin() || (isApprovedUser() && incoming().broadcasterUid == request.auth.uid && incoming().isLive == true));
       allow update: if isVerifiedUser() &&
         isValidId(roomId) &&
-        roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+        roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
         isValidStreamingRoom(incoming(), roomId) &&
         incoming().roomId == existing().roomId &&
         incoming().isPublic == true &&
@@ -1463,7 +1463,7 @@ service cloud.firestore {
       match /viewers/{viewerUid} {
         allow get: if isValidId(roomId) &&
           isValidId(viewerUid) &&
-          roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+          roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
           isVerifiedUser() && (
             isAdmin() ||
             (
@@ -1475,7 +1475,7 @@ service cloud.firestore {
               )
             )
           );
-        allow list: if roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+        allow list: if roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
           isVerifiedUser() && (
             isAdmin() ||
             (
@@ -1488,7 +1488,7 @@ service cloud.firestore {
         allow create: if isVerifiedUser() &&
           isValidId(roomId) &&
           isValidId(viewerUid) &&
-          roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+          roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
           (isAdmin() || isApprovedUser()) &&
           viewerUid == request.auth.uid &&
           isValidStreamingViewer(incoming(), viewerUid) &&
@@ -1501,7 +1501,7 @@ service cloud.firestore {
         allow update: if isVerifiedUser() &&
           isValidId(roomId) &&
           isValidId(viewerUid) &&
-          roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+          roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
           isValidStreamingViewer(incoming(), viewerUid) &&
           incoming().viewerUid == existing().viewerUid &&
           incoming().broadcasterUid == existing().broadcasterUid &&
@@ -1523,7 +1523,7 @@ service cloud.firestore {
         allow delete: if isVerifiedUser() &&
           isValidId(roomId) &&
           isValidId(viewerUid) &&
-          roomId in ['sala-1', 'sala-2', 'sala-3'] && (
+          roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] && (
             viewerUid == request.auth.uid ||
             ('broadcasterUid' in existing() && existing().broadcasterUid == request.auth.uid) ||
             get(/databases/$(database)/documents/streamingRooms/$(roomId)).data.broadcasterUid == request.auth.uid ||
@@ -1534,7 +1534,7 @@ service cloud.firestore {
           allow get: if isValidId(roomId) &&
             isValidId(viewerUid) &&
             isValidId(candidateId) &&
-            roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+            roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
             isVerifiedUser() && (
               isAdmin() ||
               (
@@ -1544,7 +1544,7 @@ service cloud.firestore {
                 )
               )
             );
-          allow list: if roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+          allow list: if roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
             isVerifiedUser() && (
               isAdmin() ||
               (
@@ -1558,7 +1558,7 @@ service cloud.firestore {
             isValidId(roomId) &&
             isValidId(viewerUid) &&
             isValidId(candidateId) &&
-            roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+            roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
             (isAdmin() || isApprovedUser()) &&
             isValidStreamingIceCandidate(incoming()) &&
             incoming().createdAt == request.time &&
@@ -1578,7 +1578,7 @@ service cloud.firestore {
           allow delete: if isValidId(roomId) &&
             isValidId(viewerUid) &&
             isValidId(candidateId) &&
-            roomId in ['sala-1', 'sala-2', 'sala-3'] &&
+            roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'] &&
             isVerifiedUser() && (
               existing().fromUid == request.auth.uid ||
               existing().toUid == request.auth.uid ||
@@ -1790,10 +1790,10 @@ service cloud.firestore {
       allow get: if isValidId(participantUid) &&
         isVerifiedUser() &&
         (isAdmin() || isApprovedUser()) &&
-        (resource == null || participantUid == request.auth.uid || existing().roomId in ['sala-1', 'sala-2', 'sala-3']);
+        (resource == null || participantUid == request.auth.uid || existing().roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio']);
       allow list: if isVerifiedUser() &&
         (isAdmin() || isApprovedUser()) &&
-        resource.data.roomId in ['sala-1', 'sala-2', 'sala-3'];
+        resource.data.roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio'];
       allow create: if isValidId(participantUid) &&
         isVerifiedUser() &&
         participantUid == request.auth.uid &&

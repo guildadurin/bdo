@@ -32,7 +32,7 @@ function loadFirebaseConfig(): FirebaseConfigFile {
 
 const firebaseConfig = loadFirebaseConfig();
 const ADMIN_EMAIL = 'reivarcanplay@gmail.com';
-const VALID_ROOMS = new Set(['sala-1', 'sala-2', 'sala-3']);
+const VALID_ROOMS = new Set(['sala-1', 'sala-2', 'sala-3', 'auditorio']);
 const VALID_RESOLUTIONS = new Set(['auto', '480p', '720p', '1080p', '1440p']);
 const VALID_FPS = new Set([15, 30, 60]);
 const VALID_OPTIMIZATIONS = new Set(['balanced', 'motion', 'detail']);

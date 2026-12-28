@@ -95,7 +95,7 @@ export function sanitizeExternalUrl(raw: string | undefined | null): string {
   return '';
 }
 
-export type StreamingRoomId = 'sala-1' | 'sala-2' | 'sala-3';
+export type StreamingRoomId = 'sala-1' | 'sala-2' | 'sala-3' | 'auditorio';
 export type StreamQuality = 'auto' | '720p' | '1080p';
 export type StreamViewerStatus = 'waiting' | 'offering' | 'answered' | 'connected';
 
@@ -127,7 +127,20 @@ export const STREAMING_ROOMS: StreamingRoomMeta[] = [
   },
 ];
 
-export type StreamingChannelSelection = StreamingRoomId | 'auditorio' | 'afk';
+export const AUDITORIUM_ROOM_META: StreamingRoomMeta = {
+  id: 'auditorio',
+  label: 'Auditório',
+  subtitle: 'Transmissão, Áudio, Imagens e Texto',
+  description:
+    'Transmissão de tela no padrão Discord Web integrada ao canal de áudio, imagens e bate-papo da guilda.',
+};
+
+export const ALL_STREAMING_ROOMS: StreamingRoomMeta[] = [
+  ...STREAMING_ROOMS,
+  AUDITORIUM_ROOM_META,
+];
+
+export type StreamingChannelSelection = StreamingRoomId | 'afk';
 
 export interface AfkPresenceRecord {
   participantUid: string;

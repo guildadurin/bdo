@@ -180,9 +180,11 @@ export function DiscordStreamModal({
                   value={settings.title}
                   onChange={(e) => onChange({ ...settings, title: e.target.value })}
                   placeholder={
-                    roomId === 'sala-3'
-                      ? 'Ex: Filme da guilda, outro jogo, tutorial...'
-                      : 'Ex: Node War, Grind Gyfin, Arena...'
+                    roomId === 'auditorio'
+                      ? 'Ex: Reunião da guilda, revisão de VOD, apresentação...'
+                      : roomId === 'sala-3'
+                        ? 'Ex: Filme da guilda, outro jogo, tutorial...'
+                        : 'Ex: Node War, Grind Gyfin, Arena...'
                   }
                   className="w-full px-3.5 py-2.5 bg-[#15120d] border border-[#c9a14a]/25 text-sm text-[#f2ece1] placeholder:text-[#7e7566] focus:outline-none focus:border-[#e6c678]"
                 />
