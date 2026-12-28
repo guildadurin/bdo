@@ -19,6 +19,7 @@ const NAV_ITEMS: { id: GuildPage; label: string }[] = [
   { id: 'regras', label: 'Regras' },
   { id: 'taverna', label: 'Taverna' },
   { id: 'streamers', label: 'Streamers' },
+  { id: 'streaming', label: 'Streaming e Call' },
 ];
 
 export function Navbar({ activePage, onNavigate }: NavbarProps) {
@@ -47,7 +48,7 @@ export function Navbar({ activePage, onNavigate }: NavbarProps) {
         </button>
 
         {/* Zone 2: Concise single-line navigation links */}
-        <nav aria-label="Navegação principal" className="hidden md:flex items-center gap-3 lg:gap-5 xl:gap-6">
+        <nav aria-label="Navegação principal" className="hidden md:flex items-center gap-2.5 lg:gap-4 xl:gap-5">
           {NAV_ITEMS.map((item) => {
             const isActive = activePage === item.id;
             return (
@@ -55,7 +56,7 @@ export function Navbar({ activePage, onNavigate }: NavbarProps) {
                 key={item.id}
                 type="button"
                 onClick={() => handleSelect(item.id)}
-                className={`relative py-1.5 text-[13px] lg:text-sm tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`relative py-1.5 text-[12px] lg:text-[13px] xl:text-sm tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive ? 'text-[#e6c678] font-medium' : 'text-[#cfc6b6] hover:text-[#f2ece1]'
                 }`}
               >

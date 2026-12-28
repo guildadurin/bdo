@@ -336,6 +336,64 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "tier", "platform", "channelUrl", "description", "order", "isPublic", "updatedBy", "updatedAt"]
+    },
+    "VoiceParticipant": {
+      "title": "VoiceParticipant",
+      "description": "Presença em tempo real de um jogador conectado a uma sala de voz ou transmissão de tela na página Streaming e Call",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "enum": ["sala-1", "sala-2", "sala-3", "auditorio", "afk"] },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "familyName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "rank": { "type": "string", "enum": ["Mestre", "Assistente", "Conselheiro", "Oficial", "Membro", "Recruta"] },
+        "muted": { "type": "boolean" },
+        "deafened": { "type": "boolean" },
+        "speaking": { "type": "boolean" },
+        "handRaised": { "type": "boolean" },
+        "cameraOn": { "type": "boolean" },
+        "streaming": { "type": "boolean" },
+        "streamSessionId": { "type": "string", "maxLength": 80 },
+        "streamQuality": { "type": "string", "maxLength": 40 },
+        "streamAudio": { "type": "boolean" },
+        "transportMode": { "type": "string", "enum": ["webrtc", "relay"] },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "lastSeen": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "uid", "displayName", "familyName", "rank", "muted", "deafened", "speaking", "handRaised", "cameraOn", "streaming", "joinedAt", "lastSeen"]
+    },
+    "VoiceSignal": {
+      "title": "VoiceSignal",
+      "description": "Mensagem de sinalização WebRTC (offer, answer, ICE, watch-request) privada entre dois participantes da sala",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "enum": ["sala-1", "sala-2", "sala-3", "auditorio", "afk"] },
+        "channelKind": { "type": "string", "enum": ["screen", "voice", "camera"] },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["watch-request", "offer", "answer", "ice", "stop", "ice-restart"] },
+        "payload": { "type": "string", "maxLength": 28000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "channelKind", "sessionId", "fromUid", "toUid", "type", "payload", "createdAt"]
+    },
+    "VoiceMessage": {
+      "title": "VoiceMessage",
+      "description": "Mensagem de texto em tempo real nos canais de texto ou chat lateral das salas de Streaming e Call",
+      "type": "object",
+      "properties": {
+        "channelId": { "type": "string", "enum": ["geral", "node-war", "organizacao-pt", "sala-1", "sala-2", "sala-3", "auditorio", "afk"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorFamily": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "authorAvatar": { "type": "string", "maxLength": 500 },
+        "authorRank": { "type": "string", "enum": ["Mestre", "Assistente", "Conselheiro", "Oficial", "Membro", "Recruta"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelId", "text", "authorUid", "authorName", "authorFamily", "authorRank", "createdAt"]
     }
   },
   "firestore": {
@@ -398,6 +456,18 @@
     "/streamers/{streamerId}": {
       "schema": { "$ref": "#/entities/Streamer" },
       "description": "Streamers parceiros (destacados) e indicados pela Guilda Durin"
+    },
+    "/voiceParticipants/{participantDocId}": {
+      "schema": { "$ref": "#/entities/VoiceParticipant" },
+      "description": "Participantes ativos nas salas de voz e transmissão de tela"
+    },
+    "/voiceSignals/{signalId}": {
+      "schema": { "$ref": "#/entities/VoiceSignal" },
+      "description": "Sinalização WebRTC privada entre remetente e destinatário"
+    },
+    "/voiceMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/VoiceMessage" },
+      "description": "Chat em tempo real dos canais de texto e salas de voz"
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },

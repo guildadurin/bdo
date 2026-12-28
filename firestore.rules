@@ -654,6 +654,140 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidVoiceRoomId(roomId) {
+      return roomId is string && roomId in ['sala-1', 'sala-2', 'sala-3', 'auditorio', 'afk'];
+    }
+
+    function isValidVoiceChannelId(channelId) {
+      return channelId is string && channelId in [
+        'geral',
+        'node-war',
+        'organizacao-pt',
+        'sala-1',
+        'sala-2',
+        'sala-3',
+        'auditorio',
+        'afk'
+      ];
+    }
+
+    function isValidVoiceParticipant(data) {
+      return data.keys().hasAll([
+        'roomId',
+        'uid',
+        'displayName',
+        'familyName',
+        'rank',
+        'muted',
+        'deafened',
+        'speaking',
+        'handRaised',
+        'cameraOn',
+        'streaming',
+        'joinedAt',
+        'lastSeen'
+      ]) &&
+      data.keys().hasOnly([
+        'roomId',
+        'uid',
+        'displayName',
+        'familyName',
+        'avatarUrl',
+        'rank',
+        'muted',
+        'deafened',
+        'speaking',
+        'handRaised',
+        'cameraOn',
+        'streaming',
+        'streamSessionId',
+        'streamQuality',
+        'streamAudio',
+        'transportMode',
+        'joinedAt',
+        'lastSeen'
+      ]) &&
+      isValidVoiceRoomId(data.roomId) &&
+      data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+      data.familyName is string && data.familyName.size() >= 1 && data.familyName.size() <= 40 &&
+      (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500)) &&
+      data.rank is string && data.rank in ['Mestre', 'Assistente', 'Conselheiro', 'Oficial', 'Membro', 'Recruta'] &&
+      data.muted is bool &&
+      data.deafened is bool &&
+      data.speaking is bool &&
+      data.handRaised is bool &&
+      data.cameraOn is bool &&
+      data.streaming is bool &&
+      (!('streamSessionId' in data) || (data.streamSessionId is string && data.streamSessionId.size() <= 80)) &&
+      (!('streamQuality' in data) || (data.streamQuality is string && data.streamQuality.size() <= 40)) &&
+      (!('streamAudio' in data) || data.streamAudio is bool) &&
+      (!('transportMode' in data) || (data.transportMode is string && data.transportMode in ['webrtc', 'relay'])) &&
+      data.joinedAt is timestamp &&
+      data.lastSeen is timestamp;
+    }
+
+    function isValidVoiceSignal(data) {
+      return data.keys().hasAll([
+        'roomId',
+        'channelKind',
+        'sessionId',
+        'fromUid',
+        'toUid',
+        'type',
+        'payload',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'roomId',
+        'channelKind',
+        'sessionId',
+        'fromUid',
+        'toUid',
+        'type',
+        'payload',
+        'createdAt'
+      ]) &&
+      isValidVoiceRoomId(data.roomId) &&
+      data.channelKind is string && data.channelKind in ['screen', 'voice', 'camera'] &&
+      data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 80 &&
+      data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
+      data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128 &&
+      data.type is string && data.type in ['watch-request', 'offer', 'answer', 'ice', 'stop', 'ice-restart'] &&
+      data.payload is string && data.payload.size() <= 28000 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidVoiceMessage(data) {
+      return data.keys().hasAll([
+        'channelId',
+        'text',
+        'authorUid',
+        'authorName',
+        'authorFamily',
+        'authorRank',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'channelId',
+        'text',
+        'authorUid',
+        'authorName',
+        'authorFamily',
+        'authorAvatar',
+        'authorRank',
+        'createdAt'
+      ]) &&
+      isValidVoiceChannelId(data.channelId) &&
+      data.text is string && data.text.size() >= 1 && data.text.size() <= 500 &&
+      data.authorUid is string && data.authorUid == request.auth.uid && data.authorUid.size() <= 128 &&
+      data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+      data.authorFamily is string && data.authorFamily.size() >= 1 && data.authorFamily.size() <= 40 &&
+      (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 500)) &&
+      data.authorRank is string && data.authorRank in ['Mestre', 'Assistente', 'Conselheiro', 'Oficial', 'Membro', 'Recruta'] &&
+      data.createdAt is timestamp;
+    }
+
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && isAdmin();
       allow list, write: if false;
@@ -1132,6 +1266,102 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if isValidId(streamerId) && isAdmin();
+    }
+
+    match /voiceParticipants/{participantDocId} {
+      allow get: if isValidId(participantDocId) && isValidVoiceRoomId(existing().roomId);
+      allow list: if isValidVoiceRoomId(resource.data.roomId);
+      allow create: if isVerifiedUser() &&
+        isValidId(participantDocId) &&
+        isValidVoiceParticipant(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().joinedAt == request.time &&
+        incoming().lastSeen == request.time &&
+        (isAdmin() || incoming().rank in ['Membro', 'Recruta']);
+      allow update: if isVerifiedUser() &&
+        isValidId(participantDocId) &&
+        isValidVoiceParticipant(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().roomId == existing().roomId &&
+        incoming().joinedAt == existing().joinedAt &&
+        incoming().lastSeen == request.time && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'familyName',
+              'avatarUrl',
+              'rank',
+              'muted',
+              'deafened',
+              'speaking',
+              'handRaised',
+              'cameraOn',
+              'streaming',
+              'streamSessionId',
+              'streamQuality',
+              'streamAudio',
+              'transportMode',
+              'lastSeen'
+            ])
+          ) ||
+          (
+            existing().uid == request.auth.uid &&
+            incoming().rank == existing().rank &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'familyName',
+              'avatarUrl',
+              'muted',
+              'deafened',
+              'speaking',
+              'handRaised',
+              'cameraOn',
+              'streaming',
+              'streamSessionId',
+              'streamQuality',
+              'streamAudio',
+              'transportMode',
+              'lastSeen'
+            ])
+          )
+        );
+      allow delete: if isValidId(participantDocId) && isVerifiedUser() && (
+        existing().uid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /voiceSignals/{signalId} {
+      allow get: if isValidId(signalId) && isVerifiedUser() && (
+        existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid || isAdmin()
+      );
+      allow create: if isVerifiedUser() &&
+        isValidId(signalId) &&
+        isValidVoiceSignal(incoming()) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().toUid != request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(signalId) && isVerifiedUser() && (
+        existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid || isAdmin()
+      );
+    }
+
+    match /voiceMessages/{messageId} {
+      allow get: if isValidId(messageId) && isVerifiedUser() && isValidVoiceChannelId(existing().channelId);
+      allow list: if isVerifiedUser() && isValidVoiceChannelId(resource.data.channelId);
+      allow create: if isVerifiedUser() &&
+        isValidId(messageId) &&
+        isValidVoiceMessage(incoming()) &&
+        incoming().createdAt == request.time &&
+        (isAdmin() || incoming().authorRank in ['Membro', 'Recruta']);
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isVerifiedUser() && (
+        existing().authorUid == request.auth.uid || isAdmin()
+      );
     }
   }
 }
