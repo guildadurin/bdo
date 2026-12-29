@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { AdminPage } from './components/AdminPage';
 import { EmberBackdrop } from './components/EmberBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -13,12 +13,13 @@ import { GuildCrest } from './components/OrnateFrame';
 import { RecruitmentPage } from './components/RecruitmentPage';
 import { RulesPage } from './components/RulesPage';
 import { StreamersPage } from './components/StreamersPage';
-import { StreamingPage } from './components/StreamingPage';
 import { TavernaPage } from './components/TavernaPage';
 import { AuthProvider } from './contexts/AuthContext';
 import { SiteContentProvider, useSiteContent } from './contexts/SiteContentContext';
 import { audioEngine } from './lib/audio';
 import { type GuildPage } from './lib/guildData';
+
+const StreamingPage = lazy(() => import('./components/StreamingPage'));
 
 const VALID_PAGES: GuildPage[] = [
   'inicio',
@@ -80,7 +81,17 @@ function AppShell() {
               {activePage === 'regras' && <RulesPage onNavigate={navigate} />}
               {activePage === 'taverna' && <TavernaPage />}
               {activePage === 'streamers' && <StreamersPage />}
-              {activePage === 'streaming' && <StreamingPage />}
+              {activePage === 'streaming' && (
+                <Suspense
+                  fallback={
+                    <div className="min-h-[60vh] flex items-center justify-center text-sm text-[#e6c678] tracking-wide">
+                      Carregando Streaming e Call...
+                    </div>
+                  }
+                >
+                  <StreamingPage />
+                </Suspense>
+              )}
               {activePage === 'recrutamento' && <RecruitmentPage />}
               {activePage === 'admin' && <AdminPage onNavigate={navigate} />}
             </motion.div>
