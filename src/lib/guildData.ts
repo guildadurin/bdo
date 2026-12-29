@@ -1,4 +1,4 @@
-export type GuildPage = 'inicio' | 'membros' | 'eventos' | 'forum' | 'regras' | 'taverna' | 'streamers' | 'streaming' | 'recrutamento' | 'admin';
+export type GuildPage = 'inicio' | 'membros' | 'eventos' | 'forum' | 'regras' | 'taverna' | 'streamers' | 'recrutamento' | 'admin';
 
 export type MemberRank = 'Mestre' | 'Assistente' | 'Conselheiro' | 'Oficial' | 'Membro' | 'Recruta';
 export type PlayFocus = 'PvP' | 'PvE' | 'Lifeskill' | 'Híbrido';
