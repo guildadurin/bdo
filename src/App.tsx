@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { AdminPage } from './components/AdminPage';
 import { EmberBackdrop } from './components/EmberBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -19,6 +19,8 @@ import { SiteContentProvider, useSiteContent } from './contexts/SiteContentConte
 import { audioEngine } from './lib/audio';
 import { type GuildPage } from './lib/guildData';
 
+const StreamingPage = lazy(() => import('./components/StreamingPage'));
+
 const VALID_PAGES: GuildPage[] = [
   'inicio',
   'membros',
@@ -27,6 +29,7 @@ const VALID_PAGES: GuildPage[] = [
   'regras',
   'taverna',
   'streamers',
+  'streaming',
   'recrutamento',
   'admin',
 ];
@@ -78,6 +81,17 @@ function AppShell() {
               {activePage === 'regras' && <RulesPage onNavigate={navigate} />}
               {activePage === 'taverna' && <TavernaPage />}
               {activePage === 'streamers' && <StreamersPage />}
+              {activePage === 'streaming' && (
+                <Suspense
+                  fallback={
+                    <div className="min-h-[60vh] flex items-center justify-center text-sm text-[#e6c678] tracking-wide">
+                      Carregando Streaming e Call...
+                    </div>
+                  }
+                >
+                  <StreamingPage />
+                </Suspense>
+              )}
               {activePage === 'recrutamento' && <RecruitmentPage />}
               {activePage === 'admin' && <AdminPage onNavigate={navigate} />}
             </motion.div>
@@ -108,6 +122,7 @@ function AppShell() {
                   ['regras', 'Regras'],
                   ['taverna', 'Taverna'],
                   ['streamers', 'Streamers'],
+                  ['streaming', 'Streaming e Call'],
                   ['recrutamento', 'Recrutamento'],
                   ['admin', 'Admin'],
                 ] as [GuildPage, string][]

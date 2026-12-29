@@ -19,6 +19,7 @@ const NAV_ITEMS: { id: GuildPage; label: string }[] = [
   { id: 'regras', label: 'Regras' },
   { id: 'taverna', label: 'Taverna' },
   { id: 'streamers', label: 'Streamers' },
+  { id: 'streaming', label: 'Streaming e Call' },
 ];
 
 export function Navbar({ activePage, onNavigate }: NavbarProps) {
