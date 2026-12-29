@@ -336,107 +336,6 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "tier", "platform", "channelUrl", "description", "order", "isPublic", "updatedBy", "updatedAt"]
-    },
-    "StreamingConfig": {
-      "title": "StreamingConfig",
-      "description": "Configuração WebRTC gratuita (STUN Google, TURN / API dinâmica Metered, URL do Firebase Realtime Database) gerenciada pelo admin",
-      "type": "object",
-      "properties": {
-        "databaseUrl": { "type": "string", "maxLength": 300 },
-        "stunUrls": { "type": "array", "items": { "type": "string" } },
-        "turnUrls": { "type": "array", "items": { "type": "string" } },
-        "turnUsername": { "type": "string", "maxLength": 200 },
-        "turnCredential": { "type": "string", "maxLength": 300 },
-        "turnApiUrl": { "type": "string", "maxLength": 350 },
-        "livekitTokenUrl": { "type": "string", "maxLength": 350 },
-        "updatedBy": { "type": "string", "maxLength": 128 },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["databaseUrl", "stunUrls", "turnUrls", "turnUsername", "turnCredential", "turnApiUrl", "updatedBy", "updatedAt"]
-    },
-    "StreamingChannel": {
-      "title": "StreamingChannel",
-      "description": "Canal de voz e transmissão Go Live no estilo Discord Web",
-      "type": "object",
-      "properties": {
-        "name": { "type": "string", "minLength": 2, "maxLength": 40 },
-        "description": { "type": "string", "maxLength": 160 },
-        "order": { "type": "integer" },
-        "maxBitrateKbps": { "type": "integer" },
-        "updatedBy": { "type": "string", "maxLength": 128 },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["name", "description", "order", "maxBitrateKbps", "updatedBy", "updatedAt"]
-    },
-    "StreamingProfile": {
-      "title": "StreamingProfile",
-      "description": "Perfil totalmente editável para Streaming e Call (editável pelo próprio usuário ou admin)",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string", "maxLength": 128 },
-        "displayName": { "type": "string", "minLength": 1, "maxLength": 40 },
-        "handle": { "type": "string", "maxLength": 32 },
-        "bio": { "type": "string", "maxLength": 180 },
-        "status": { "type": "string", "enum": ["online", "ocupado", "ausente", "em-raid"] },
-        "accentColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
-        "avatarUrl": { "type": "string", "maxLength": 210000 },
-        "bannerUrl": { "type": "string", "maxLength": 210000 },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["uid", "displayName", "handle", "bio", "status", "accentColor", "avatarUrl", "bannerUrl", "updatedAt"]
-    },
-    "StreamingRoomParticipant": {
-      "title": "StreamingRoomParticipant",
-      "description": "Presença em sala (fallback SDP/ICE quando RTDB não estiver configurado)",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string" },
-        "displayName": { "type": "string" },
-        "handle": { "type": "string" },
-        "avatarUrl": { "type": "string" },
-        "accentColor": { "type": "string" },
-        "status": { "type": "string" },
-        "bio": { "type": "string" },
-        "muted": { "type": "boolean" },
-        "deafened": { "type": "boolean" },
-        "speaking": { "type": "boolean" },
-        "cameraOn": { "type": "boolean" },
-        "screenSharing": { "type": "boolean" },
-        "streamTitle": { "type": "string", "maxLength": 60 },
-        "screenFps": { "type": "integer" },
-        "screenHeight": { "type": "integer" },
-        "joinedAt": { "type": "integer" },
-        "updatedAt": { "type": "integer" }
-      },
-      "required": ["uid", "displayName", "handle", "avatarUrl", "accentColor", "status", "bio", "muted", "deafened", "speaking", "cameraOn", "screenSharing", "joinedAt", "updatedAt"]
-    },
-    "StreamingRoomSignal": {
-      "title": "StreamingRoomSignal",
-      "description": "Sinalização WebRTC (apenas SDP/ICE/ação administrativa, nunca mídia)",
-      "type": "object",
-      "properties": {
-        "kind": { "type": "string", "enum": ["offer", "answer", "candidate", "end-stream", "mute", "kick"] },
-        "channel": { "type": "string", "enum": ["screen", "media", "admin"] },
-        "fromUid": { "type": "string" },
-        "toUid": { "type": "string" },
-        "payload": { "type": "string", "maxLength": 32000 },
-        "ts": { "type": "integer" }
-      },
-      "required": ["kind", "channel", "fromUid", "toUid", "payload", "ts"]
-    },
-    "StreamingRoomMessage": {
-      "title": "StreamingRoomMessage",
-      "description": "Chat rápido da call (últimas 30 mensagens)",
-      "type": "object",
-      "properties": {
-        "authorUid": { "type": "string" },
-        "authorName": { "type": "string" },
-        "authorAvatar": { "type": "string" },
-        "accentColor": { "type": "string" },
-        "text": { "type": "string", "maxLength": 500 },
-        "ts": { "type": "integer" }
-      },
-      "required": ["authorUid", "authorName", "authorAvatar", "accentColor", "text", "ts"]
     }
   },
   "firestore": {
@@ -503,30 +402,6 @@
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
       "description": "Lista confiável de administradores da guilda"
-    },
-    "/streamingConfig/settings": {
-      "schema": { "$ref": "#/entities/StreamingConfig" },
-      "description": "Configurações STUN/TURN e URL do Firebase Realtime Database editáveis pelo admin"
-    },
-    "/streamingChannels/{channelId}": {
-      "schema": { "$ref": "#/entities/StreamingChannel" },
-      "description": "Canais de voz e Go Live configuráveis pelo admin"
-    },
-    "/streamingProfiles/{profileUid}": {
-      "schema": { "$ref": "#/entities/StreamingProfile" },
-      "description": "Perfis editáveis de usuários e administrador para Streaming e Call"
-    },
-    "/streamingRooms/{roomId}/participants/{participantUid}": {
-      "schema": { "$ref": "#/entities/StreamingRoomParticipant" },
-      "description": "Presença efêmera em fallback SDP/ICE quando RTDB não estiver ativo"
-    },
-    "/streamingRooms/{roomId}/signals/{signalId}": {
-      "schema": { "$ref": "#/entities/StreamingRoomSignal" },
-      "description": "Sinalização WebRTC (apenas SDP/ICE e ações admin, sem mídia)"
-    },
-    "/streamingRooms/{roomId}/messages/{messageId}": {
-      "schema": { "$ref": "#/entities/StreamingRoomMessage" },
-      "description": "Chat rápido da sala (últimas 30 mensagens)"
     }
   }
 }
