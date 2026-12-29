@@ -153,6 +153,7 @@ export function useStreamingRtc({
   const [iceLogs, setIceLogs] = useState<IceLogEntry[]>([]);
   const [screenIceState, setScreenIceState] = useState<RTCIceConnectionState>('new');
   const [needsIceReconnect, setNeedsIceReconnect] = useState(false);
+  const [forceRelayMode, setForceRelayMode] = useState(false);
 
   const signalingRef = useRef<SignalingClient | null>(null);
   const peersRef = useRef<Map<string, PeerEntry>>(new Map());
@@ -176,6 +177,9 @@ export function useStreamingRtc({
   const configRef = useRef<StreamingConfig>(config);
   const myProfileRef = useRef<StreamingProfile | null>(myProfile);
   const iceServersRef = useRef<RTCIceServer[]>(buildIceServers(config));
+  const forceRelayRef = useRef<boolean>(false);
+  const screenOfferInFlightRef = useRef<Set<string>>(new Set());
+  const remoteScreenStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     participantsRef.current = participants;
@@ -212,7 +216,12 @@ export function useStreamingRtc({
       peersRef.current.forEach((entry) => {
         try {
           if (entry.pc.signalingState !== 'closed' && typeof entry.pc.setConfiguration === 'function') {
-            entry.pc.setConfiguration({ iceServers: resolved, iceCandidatePoolSize: 6, bundlePolicy: 'max-bundle' });
+            entry.pc.setConfiguration({
+              iceServers: resolved,
+              iceCandidatePoolSize: 6,
+              iceTransportPolicy:
+                entry.channelKind === 'screen' && forceRelayRef.current ? 'relay' : 'all',
+            });
           }
         } catch {
           // Ignore browsers rejecting live setConfiguration update
@@ -258,6 +267,7 @@ export function useStreamingRtc({
       return next;
     });
     if (channelKind === 'screen' && !screenSharingRef.current) {
+      remoteScreenStreamRef.current = null;
       setRemoteScreenStream(null);
       setRemoteScreenHostUid((cur) => (cur === peerUid ? null : cur));
     } else if (channelKind === 'media') {
@@ -314,7 +324,8 @@ export function useStreamingRtc({
             entry.pc.setConfiguration({
               iceServers: iceServersRef.current,
               iceCandidatePoolSize: 6,
-              bundlePolicy: 'max-bundle',
+              iceTransportPolicy:
+                channelKind === 'screen' && forceRelayRef.current ? 'relay' : 'all',
             });
           }
         } catch {
@@ -393,6 +404,8 @@ export function useStreamingRtc({
         iceServers: iceServersRef.current,
         iceCandidatePoolSize: 6,
         bundlePolicy: 'max-bundle',
+        iceTransportPolicy:
+          channelKind === 'screen' && forceRelayRef.current ? 'relay' : 'all',
       });
 
       const entry: PeerEntry = {
@@ -464,22 +477,35 @@ export function useStreamingRtc({
       };
 
       pc.ontrack = (ev) => {
-        const stream = ev.streams[0] || new MediaStream([ev.track]);
+        const incomingTracks =
+          ev.streams[0]?.getTracks()?.length ? ev.streams[0].getTracks() : [ev.track];
         if (channelKind === 'screen') {
-          if (stream.getVideoTracks().length > 0 || ev.track.kind === 'video') {
-            setRemoteScreenStream(new MediaStream(stream.getTracks()));
-            setRemoteScreenHostUid(peerUid);
+          const prevTracks = remoteScreenStreamRef.current?.getTracks() || [];
+          const merged = new Map<string, MediaStreamTrack>();
+          prevTracks.forEach((t) => {
+            if (t.readyState === 'live') merged.set(t.id, t);
+          });
+          incomingTracks.forEach((t) => merged.set(t.id, t));
+          const combined = new MediaStream(Array.from(merged.values()));
+          remoteScreenStreamRef.current = combined;
+          setRemoteScreenStream(combined);
+          setRemoteScreenHostUid(peerUid);
+          if (combined.getVideoTracks().length > 0) {
             setNeedsIceReconnect(false);
-          } else {
-            setRemoteScreenStream((prev) => {
-              const tracks = prev ? [...prev.getTracks()] : [];
-              if (!tracks.some((t) => t.id === ev.track.id)) tracks.push(ev.track);
-              return new MediaStream(tracks);
-            });
           }
           ev.track.onended = () => {
-            setRemoteScreenStream(null);
-            setRemoteScreenHostUid(null);
+            const remaining = (remoteScreenStreamRef.current?.getTracks() || []).filter(
+              (t) => t.id !== ev.track.id && t.readyState === 'live'
+            );
+            if (remaining.length === 0) {
+              remoteScreenStreamRef.current = null;
+              setRemoteScreenStream(null);
+              setRemoteScreenHostUid(null);
+            } else {
+              const nextStream = new MediaStream(remaining);
+              remoteScreenStreamRef.current = nextStream;
+              setRemoteScreenStream(nextStream);
+            }
           };
         } else {
           if (ev.track.kind === 'audio') {
@@ -560,49 +586,55 @@ export function useStreamingRtc({
     async (viewerUid: string) => {
       const stream = localScreenStreamRef.current;
       if (!stream || !signalingRef.current || !myUid || viewerUid === myUid) return;
-      iceServersRef.current = await resolveEffectiveIceServers(configRef.current);
-      closePeer(viewerUid, 'screen');
-      const entry = ensurePeer(viewerUid, 'screen');
-      const { pc } = entry;
-      const opts = shareOptionsRef.current;
-      const preset = RESOLUTION_PRESETS[opts.resolution];
-      const channelCapBps = (activeChannelRef.current?.maxBitrateKbps ?? 8000) * 1000;
-      const targetBitrate = Math.min(preset.bitrateBps, channelCapBps);
-
-      stream.getTracks().forEach((track) => {
-        const sender = pc.addTrack(track, stream);
-        if (track.kind === 'video') {
-          void applyVideoSenderTuning(sender, targetBitrate, opts.fps, opts.contentMode);
-        }
-      });
-      preferH264OnTransceiver(pc, 'video');
-
+      if (screenOfferInFlightRef.current.has(viewerUid)) return;
+      screenOfferInFlightRef.current.add(viewerUid);
       try {
-        entry.makingOffer = true;
-        const rawOffer = await pc.createOffer();
-        const tunedOffer: RTCSessionDescriptionInit = {
-          type: rawOffer.type,
-          sdp: enhanceOpusAudioSdp(rawOffer.sdp, 128),
-        };
-        await pc.setLocalDescription(tunedOffer);
-        await signalingRef.current.sendOffer(viewerUid, 'screen', tunedOffer);
-        pushIceLog({
-          peerUid: viewerUid,
-          channelKind: 'screen',
-          event: 'screen-offer',
-          detail: `Go Live ofertado (${opts.resolution}p ${opts.fps}fps @ ${Math.round(
-            targetBitrate / 1000
-          )} kbps máx • Opus estéreo).`,
+        iceServersRef.current = await resolveEffectiveIceServers(configRef.current);
+        closePeer(viewerUid, 'screen');
+        const entry = ensurePeer(viewerUid, 'screen');
+        const { pc } = entry;
+        const opts = shareOptionsRef.current;
+        const preset = RESOLUTION_PRESETS[opts.resolution];
+        const channelCapBps = (activeChannelRef.current?.maxBitrateKbps ?? 8000) * 1000;
+        const targetBitrate = Math.min(preset.bitrateBps, channelCapBps);
+
+        stream.getTracks().forEach((track) => {
+          const sender = pc.addTrack(track, stream);
+          if (track.kind === 'video') {
+            void applyVideoSenderTuning(sender, targetBitrate, opts.fps, opts.contentMode);
+          }
         });
-      } catch (err) {
-        pushIceLog({
-          peerUid: viewerUid,
-          channelKind: 'screen',
-          event: 'offer-error',
-          detail: err instanceof Error ? err.message : 'Erro ao criar oferta',
-        });
+        preferH264OnTransceiver(pc, 'video');
+
+        try {
+          entry.makingOffer = true;
+          const rawOffer = await pc.createOffer();
+          const tunedOffer: RTCSessionDescriptionInit = {
+            type: rawOffer.type,
+            sdp: enhanceOpusAudioSdp(rawOffer.sdp, 128),
+          };
+          await pc.setLocalDescription(tunedOffer);
+          await signalingRef.current.sendOffer(viewerUid, 'screen', tunedOffer);
+          pushIceLog({
+            peerUid: viewerUid,
+            channelKind: 'screen',
+            event: 'screen-offer',
+            detail: `Go Live ofertado (${opts.resolution}p ${opts.fps}fps @ ${Math.round(
+              targetBitrate / 1000
+            )} kbps máx • Opus estéreo).`,
+          });
+        } catch (err) {
+          pushIceLog({
+            peerUid: viewerUid,
+            channelKind: 'screen',
+            event: 'offer-error',
+            detail: err instanceof Error ? err.message : 'Erro ao criar oferta',
+          });
+        } finally {
+          entry.makingOffer = false;
+        }
       } finally {
-        entry.makingOffer = false;
+        screenOfferInFlightRef.current.delete(viewerUid);
       }
     },
     [closePeer, ensurePeer, myUid, pushIceLog]
@@ -1285,6 +1317,32 @@ export function useStreamingRtc({
     await triggerIceRestart(hostUid, 'screen', true);
   }, [myUid, remoteScreenHostUid, triggerIceRestart]);
 
+  const toggleForceRelay = useCallback(async () => {
+    const next = !forceRelayRef.current;
+    forceRelayRef.current = next;
+    setForceRelayMode(next);
+    pushIceLog({
+      peerUid: 'local',
+      channelKind: 'screen',
+      event: 'relay-policy',
+      detail: next
+        ? 'Modo Relay TURN forçado ativado — solicitando nova rota ao host.'
+        : 'Modo automático (direto + TURN fallback) reativado.',
+    });
+    if (screenSharingRef.current) {
+      for (const p of participantsRef.current) {
+        if (p.uid !== myUid) {
+          await triggerIceRestart(p.uid, 'screen', true);
+        }
+      }
+      return;
+    }
+    const hostUid = hostInfoRef.current?.uid || remoteScreenHostUid;
+    if (hostUid) {
+      await triggerIceRestart(hostUid, 'screen', true);
+    }
+  }, [myUid, pushIceLog, remoteScreenHostUid, triggerIceRestart]);
+
   const adminForceEndStream = useCallback(async () => {
     if (!signalingRef.current) return;
     const hostUid = hostInfoRef.current?.uid;
@@ -1432,6 +1490,7 @@ export function useStreamingRtc({
     iceLogs,
     screenIceState,
     needsIceReconnect,
+    forceRelayMode,
     joinRoom,
     leaveRoom,
     startScreenShare,
@@ -1442,6 +1501,7 @@ export function useStreamingRtc({
     updateAvSettings,
     sendMessage,
     reconnectScreenIce,
+    toggleForceRelay,
     adminForceEndStream,
     adminActionUser,
   };

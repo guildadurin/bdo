@@ -151,6 +151,7 @@ export default function StreamingPage() {
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const stageVideoRef = useRef<HTMLVideoElement | null>(null);
   const blackFrameRetriedRef = useRef<boolean>(false);
+  const screenIceStateRef = useRef<RTCIceConnectionState>('new');
 
   useEffect(() => {
     const unsubCh = subscribeStreamingChannels((list) => {
@@ -206,6 +207,10 @@ export default function StreamingPage() {
     config,
     databaseUrl,
   });
+
+  useEffect(() => {
+    screenIceStateRef.current = rtc.screenIceState;
+  }, [rtc.screenIceState]);
 
   const stageStream = useMemo<MediaStream | null>(() => {
     if (selectedSource === 'screen') {
@@ -286,14 +291,17 @@ export default function StreamingPage() {
 
     const timer = window.setTimeout(() => {
       if (cancelled) return;
-      if (!frameSeen && video.videoWidth === 0) {
-        if (!blackFrameRetriedRef.current) {
+      const hasVideoFrame =
+        frameSeen || (video.readyState >= 2 && video.videoWidth > 0);
+      if (!hasVideoFrame) {
+        const iceNow = screenIceStateRef.current;
+        if (!blackFrameRetriedRef.current && iceNow !== 'connected' && iceNow !== 'completed') {
           blackFrameRetriedRef.current = true;
           void rtc.reconnectScreenIce();
         }
         setBlackFrameDetected(true);
       }
-    }, 4000);
+    }, 12000);
 
     return () => {
       cancelled = true;
@@ -738,12 +746,12 @@ export default function StreamingPage() {
                   )}
 
                   {(blackFrameDetected || rtc.needsIceReconnect) && !isLocalPreview && (
-                    <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-2 bg-[#1a110e]/95 border border-rose-500/50 rounded-sm text-xs text-rose-100 shadow-lg">
+                    <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 bg-[#1a110e]/95 border border-rose-500/50 rounded-sm text-xs text-rose-100 shadow-lg max-w-[92%]">
                       <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
                       <span>
                         {blackFrameDetected
-                          ? 'Aguardando primeiro quadro (ICE reiniciado automaticamente).'
-                          : 'Conexão ICE instável.'}
+                          ? `Aguardando vídeo (ICE: ${rtc.screenIceState} • Rota: ${rtc.primaryScreenStats?.candidateType || '—'}).`
+                          : `Conexão instável (ICE: ${rtc.screenIceState} • Rota: ${rtc.primaryScreenStats?.candidateType || '—'}).`}
                       </span>
                       <button
                         type="button"
@@ -752,10 +760,21 @@ export default function StreamingPage() {
                       >
                         <RefreshCw className="w-3 h-3" /> Reconectar ICE
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => void rtc.toggleForceRelay()}
+                        className={`px-2.5 py-1 rounded-sm cursor-pointer inline-flex items-center gap-1 font-medium border ${
+                          rtc.forceRelayMode
+                            ? 'bg-emerald-700 hover:bg-emerald-600 border-emerald-400/50 text-white'
+                            : 'bg-[#2a2117] hover:bg-[#3a2e1f] border-[#c9a14a]/50 text-[#e6c678]'
+                        }`}
+                      >
+                        {rtc.forceRelayMode ? 'Relay TURN Ativo' : 'Forçar Relay TURN'}
+                      </button>
                     </div>
                   )}
 
-                  <div className="absolute top-3 left-3 z-10 flex items-center gap-2">
+                  <div className="absolute top-3 left-3 z-10 flex items-center gap-2 flex-wrap">
                     <span className="px-2 py-0.5 text-[10px] font-bold bg-rose-700/90 text-white rounded-sm tracking-wider">
                       {isLocalPreview ? 'PRÉVIA GO LIVE' : 'AO VIVO'}
                     </span>
@@ -763,6 +782,15 @@ export default function StreamingPage() {
                       <span className="px-2 py-0.5 text-[11px] bg-black/75 text-[#f2ece1] rounded-sm border border-white/10">
                         {hostParticipant.displayName}
                         {rtc.hostInfo?.resolution ? ` • ${rtc.hostInfo.resolution}p${rtc.hostInfo.fps || 30}` : ''}
+                      </span>
+                    )}
+                    {!isLocalPreview && selectedSource === 'screen' && (
+                      <span className="px-2 py-0.5 text-[10px] font-mono bg-black/75 text-[#e6c678] rounded-sm border border-[#c9a14a]/25">
+                        ICE: {rtc.screenIceState}
+                        {rtc.primaryScreenStats?.candidateType && rtc.primaryScreenStats.candidateType !== '—'
+                          ? ` • ${rtc.primaryScreenStats.candidateType}`
+                          : ''}
+                        {rtc.forceRelayMode ? ' • RELAY' : ''}
                       </span>
                     )}
                   </div>
@@ -803,6 +831,19 @@ export default function StreamingPage() {
                       >
                         <RefreshCw className="w-3 h-3" /> Reconectar ICE
                       </button>
+                      {!isLocalPreview && (
+                        <button
+                          type="button"
+                          onClick={() => void rtc.toggleForceRelay()}
+                          className={`px-2.5 py-1 text-[11px] rounded-sm cursor-pointer border ${
+                            rtc.forceRelayMode
+                              ? 'bg-emerald-700/85 border-emerald-400/50 text-white'
+                              : 'bg-black/60 hover:bg-black/85 border-[#c9a14a]/30 text-[#cfc6b6]'
+                          }`}
+                        >
+                          {rtc.forceRelayMode ? 'Relay TURN: ON' : 'Forçar Relay'}
+                        </button>
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5">
                       {typeof document !== 'undefined' && document.pictureInPictureEnabled && (

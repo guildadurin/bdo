@@ -411,7 +411,7 @@ export async function resolveEffectiveIceServers(
  */
 export async function probeIceServers(
   iceServers: RTCIceServer[],
-  timeoutMs = 5000
+  timeoutMs = 7000
 ): Promise<IceProbeResult> {
   const start = Date.now();
   let hostCount = 0;
