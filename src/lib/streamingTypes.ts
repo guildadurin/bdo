@@ -151,6 +151,36 @@ export const DEFAULT_STUN_URLS: string[] = [
   'stun:stun2.l.google.com:19302',
   'stun:stun3.l.google.com:19302',
   'stun:stun4.l.google.com:19302',
+  'stun:openrelay.metered.ca:80',
+];
+
+/**
+ * Fallback público comunitário OpenRelay (Metered) usado somente quando
+ * nenhum TURN próprio nem turnApiUrl está configurado pelo administrador.
+ * Para tráfego dedicado e maior estabilidade, configure sua API gratuita
+ * em Admin → Rede & ICE (sem expor chaves privadas no repositório).
+ */
+export const DEFAULT_PUBLIC_TURN_SERVERS: RTCIceServer[] = [
+  {
+    urls: 'turn:openrelay.metered.ca:80',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:openrelay.metered.ca:443',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turns:openrelay.metered.ca:443?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
 ];
 
 export const DEFAULT_STREAMING_CONFIG: StreamingConfig = {
@@ -296,7 +326,10 @@ export function sanitizeChannelId(raw: string): string {
   return clean || `canal-${Date.now().toString(36)}`;
 }
 
-export function buildIceServers(config: StreamingConfig): RTCIceServer[] {
+export function buildIceServers(
+  config: StreamingConfig,
+  includePublicFallback = true
+): RTCIceServer[] {
   const servers: RTCIceServer[] = [];
   const stunList = (config.stunUrls || [])
     .map((u) => u.trim())
@@ -313,6 +346,8 @@ export function buildIceServers(config: StreamingConfig): RTCIceServer[] {
     if (config.turnUsername.trim()) entry.username = config.turnUsername.trim();
     if (config.turnCredential.trim()) entry.credential = config.turnCredential.trim();
     servers.push(entry);
+  } else if (includePublicFallback) {
+    servers.push(...DEFAULT_PUBLIC_TURN_SERVERS);
   }
 
   return servers;
@@ -324,20 +359,22 @@ let cachedTurnApiTs = 0;
 
 /**
  * Resolves static STUN/TURN + optional dynamic TURN API (e.g. Metered free tier)
- * without hardcoding secrets in the repository.
+ * without hardcoding private keys in the repository. Falls back to public
+ * OpenRelay TURN servers when no custom TURN/API is configured so cross-network
+ * (4G/5G/CGNAT) connections work immediately.
  */
 export async function resolveEffectiveIceServers(
   config: StreamingConfig
 ): Promise<RTCIceServer[]> {
-  const base = buildIceServers(config);
   const apiUrl = config.turnApiUrl?.trim() || '';
   if (!apiUrl || !/^https:\/\//i.test(apiUrl)) {
-    return base;
+    return buildIceServers(config, true);
   }
 
+  const baseWithoutPublic = buildIceServers(config, false);
   const now = Date.now();
   if (cachedTurnApiUrl === apiUrl && cachedTurnApiServers.length > 0 && now - cachedTurnApiTs < 10 * 60_000) {
-    return [...base, ...cachedTurnApiServers];
+    return [...baseWithoutPublic, ...cachedTurnApiServers];
   }
 
   try {
@@ -345,7 +382,7 @@ export async function resolveEffectiveIceServers(
     const timer = window.setTimeout(() => ctrl.abort(), 4000);
     const res = await fetch(apiUrl, { signal: ctrl.signal });
     window.clearTimeout(timer);
-    if (!res.ok) return base;
+    if (!res.ok) return buildIceServers(config, true);
     const data = (await res.json()) as unknown;
     const parsed: RTCIceServer[] = [];
     if (Array.isArray(data)) {
@@ -360,12 +397,12 @@ export async function resolveEffectiveIceServers(
       cachedTurnApiUrl = apiUrl;
       cachedTurnApiServers = parsed;
       cachedTurnApiTs = now;
-      return [...base, ...parsed];
+      return [...baseWithoutPublic, ...parsed];
     }
   } catch {
-    // Graceful fallback to configured STUN/TURN servers
+    // Graceful fallback to configured STUN/TURN + public OpenRelay
   }
-  return base;
+  return buildIceServers(config, true);
 }
 
 /**

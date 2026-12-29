@@ -209,6 +209,15 @@ export function useStreamingRtc({
     iceServersRef.current = buildIceServers(config);
     void resolveEffectiveIceServers(config).then((resolved) => {
       iceServersRef.current = resolved;
+      peersRef.current.forEach((entry) => {
+        try {
+          if (entry.pc.signalingState !== 'closed' && typeof entry.pc.setConfiguration === 'function') {
+            entry.pc.setConfiguration({ iceServers: resolved, iceCandidatePoolSize: 6, bundlePolicy: 'max-bundle' });
+          }
+        } catch {
+          // Ignore browsers rejecting live setConfiguration update
+        }
+      });
     });
   }, [config]);
   useEffect(() => {
@@ -296,23 +305,55 @@ export function useStreamingRtc({
       }
 
       const isScreenHost = channelKind === 'screen' && screenSharingRef.current;
-      if (channelKind === 'screen' && !isScreenHost && !manual) {
-        setNeedsIceReconnect(true);
-        pushIceLog({
-          peerUid,
-          channelKind,
-          event: 'ice-restart-needed',
-          detail: 'Conexão instável no espectador. Solicitando nova oferta ao host.',
-          iceState: entry.pc.iceConnectionState,
-        });
-        return;
-      }
 
       try {
+        // Refresh TURN servers if admin updated config or cache expired
+        iceServersRef.current = await resolveEffectiveIceServers(configRef.current);
+        try {
+          if (entry.pc.signalingState !== 'closed' && typeof entry.pc.setConfiguration === 'function') {
+            entry.pc.setConfiguration({
+              iceServers: iceServersRef.current,
+              iceCandidatePoolSize: 6,
+              bundlePolicy: 'max-bundle',
+            });
+          }
+        } catch {
+          // Ignore browsers rejecting live setConfiguration
+        }
+
         entry.iceRestarts += manual ? 0 : 1;
+
+        // If viewer needs a fresh screen offer, rollback if stuck and ask host to re-offer
+        if (channelKind === 'screen' && !isScreenHost) {
+          if (entry.pc.signalingState === 'have-local-offer') {
+            await entry.pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+          }
+          entry.pc.restartIce();
+          const reqOffer = await entry.pc.createOffer({
+            iceRestart: true,
+            offerToReceiveAudio: true,
+            offerToReceiveVideo: true,
+          });
+          await entry.pc.setLocalDescription(reqOffer);
+          await signalingRef.current.sendOffer(peerUid, 'screen', reqOffer);
+          pushIceLog({
+            peerUid,
+            channelKind,
+            event: manual ? 'viewer-reoffer-manual' : 'viewer-reoffer-auto',
+            detail: manual
+              ? 'Solicitação manual de reconexão ICE enviada ao host.'
+              : `Auto-solicitação #${entry.iceRestarts} de nova oferta enviada ao host.`,
+            iceState: entry.pc.iceConnectionState,
+          });
+          setNeedsIceReconnect(entry.iceRestarts >= 2 && !manual);
+          return;
+        }
+
+        if (entry.pc.signalingState === 'have-local-offer') {
+          await entry.pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+        }
         entry.pc.restartIce();
         const offer = await entry.pc.createOffer({ iceRestart: true });
-        if (entry.pc.signalingState !== 'stable') return;
         const tuned: RTCSessionDescriptionInit = {
           type: offer.type,
           sdp: enhanceOpusAudioSdp(offer.sdp, 128),
@@ -330,6 +371,7 @@ export function useStreamingRtc({
         });
         if (channelKind === 'screen') setNeedsIceReconnect(false);
       } catch (err) {
+        if (channelKind === 'screen') setNeedsIceReconnect(true);
         pushIceLog({
           peerUid,
           channelKind,
@@ -349,7 +391,8 @@ export function useStreamingRtc({
 
       const pc = new RTCPeerConnection({
         iceServers: iceServersRef.current,
-        iceCandidatePoolSize: 4,
+        iceCandidatePoolSize: 6,
+        bundlePolicy: 'max-bundle',
       });
 
       const entry: PeerEntry = {
@@ -517,6 +560,7 @@ export function useStreamingRtc({
     async (viewerUid: string) => {
       const stream = localScreenStreamRef.current;
       if (!stream || !signalingRef.current || !myUid || viewerUid === myUid) return;
+      iceServersRef.current = await resolveEffectiveIceServers(configRef.current);
       closePeer(viewerUid, 'screen');
       const entry = ensurePeer(viewerUid, 'screen');
       const { pc } = entry;

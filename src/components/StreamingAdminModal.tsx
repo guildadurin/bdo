@@ -601,7 +601,7 @@ export function StreamingAdminModal({
                   className="w-full px-3 py-2 text-xs font-mono bg-[#090807] border border-[#c9a14a]/25 text-[#f2ece1] rounded-sm outline-none"
                 />
                 <span className="text-[10px] text-[#8f8575] block">
-                  Recomendado para garantir conexão 4G/5G/NAT simétrico gratuitamente sem expor credenciais no repositório.
+                  O fallback público gratuito OpenRelay (Metered) já vem ativado por padrão para redes diferentes (4G/5G/CGNAT). Configure sua própria URL gratuita da Metered para relay dedicado e maior estabilidade.
                 </span>
               </label>
 
