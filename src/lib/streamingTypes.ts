@@ -19,6 +19,7 @@ export interface StreamingConfig {
   turnUsername: string;
   turnCredential: string;
   turnApiUrl: string;
+  livekitTokenUrl: string;
 }
 
 export interface StreamingProfile {
@@ -190,6 +191,7 @@ export const DEFAULT_STREAMING_CONFIG: StreamingConfig = {
   turnUsername: '',
   turnCredential: '',
   turnApiUrl: '',
+  livekitTokenUrl: '',
 };
 
 export const DEFAULT_STREAMING_CHANNELS: StreamingChannel[] = [

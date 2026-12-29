@@ -348,6 +348,7 @@
         "turnUsername": { "type": "string", "maxLength": 200 },
         "turnCredential": { "type": "string", "maxLength": 300 },
         "turnApiUrl": { "type": "string", "maxLength": 350 },
+        "livekitTokenUrl": { "type": "string", "maxLength": 350 },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

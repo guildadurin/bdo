@@ -39,14 +39,13 @@ import {
 import {
   DEFAULT_STREAMING_CHANNELS,
   DEFAULT_STREAMING_CONFIG,
-  P2P_VIEWER_WARN_THRESHOLD,
   STATUS_DOT_CLASSES,
   STATUS_LABELS,
   type StreamingChannel,
   type StreamingConfig,
   type StreamingProfile,
 } from '../lib/streamingTypes';
-import { useStreamingRtc } from '../lib/useStreamingRtc';
+import { useLiveKitRtc } from '../lib/useLiveKitRtc';
 import { StreamingAdminModal } from './StreamingAdminModal';
 import { StreamingAvSettingsModal } from './StreamingAvSettingsModal';
 import { StreamingProfileModal } from './StreamingProfileModal';
@@ -200,9 +199,9 @@ export default function StreamingPage() {
     );
   }, [user, profiles, familyName]);
 
-  const rtc = useStreamingRtc({
+  const rtc = useLiveKitRtc({
     activeChannel,
-    myUid: user?.uid || null,
+    user,
     myProfile,
     config,
     databaseUrl,
@@ -379,12 +378,6 @@ export default function StreamingPage() {
   const hostParticipant = rtc.hostInfo
     ? rtc.participants.find((p) => p.uid === rtc.hostInfo?.uid)
     : null;
-  const viewerCount = Math.max(
-    0,
-    rtc.participants.filter((p) => p.uid !== rtc.hostInfo?.uid).length
-  );
-  const showP2pWarning =
-    Boolean(rtc.hostInfo) && viewerCount > P2P_VIEWER_WARN_THRESHOLD;
 
   const availableCameras = useMemo(() => {
     const list: { uid: string; name: string; stream: MediaStream; speaking: boolean }[] = [];
@@ -611,7 +604,7 @@ export default function StreamingPage() {
                   Voz Conectada
                 </p>
                 <p className="text-[10px] text-[#9c9282] truncate">
-                  {activeChannel.name} • {rtc.signalingMode === 'rtdb' ? 'RTDB' : 'SDP/ICE'}
+                  {activeChannel.name} • LiveKit SFU
                 </p>
               </div>
               <button
@@ -678,12 +671,19 @@ export default function StreamingPage() {
         {/* CENTER STAGE: Go Live Stage + Mini Tiles + Control Bar */}
         <main className="flex-1 flex flex-col min-w-0 bg-[#070605] relative overflow-hidden">
           <div className="space-y-1 px-3 pt-2 shrink-0 z-10">
-            {showP2pWarning && (
-              <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-amber-200 bg-amber-950/55 border border-amber-500/40 rounded-sm">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  Aviso P2P: <strong>{viewerCount} espectadores</strong> simultâneos. Em P2P o upload do host multiplica por espectador — reduza para 720p/480p se houver travamentos.
+            {rtc.needsSetup && isAdmin && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-amber-200 bg-amber-950/55 border border-amber-500/40 rounded-sm">
+                <span className="flex items-center gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  LiveKit Cloud aguardando configuração dos secrets ou URL do Worker.
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setAdminModalOpen(true)}
+                  className="px-2.5 py-0.5 bg-[#c9a14a] hover:bg-[#dfb963] text-[#090807] font-semibold rounded-sm cursor-pointer shrink-0"
+                >
+                  Abrir Admin
+                </button>
               </div>
             )}
             {rtc.errorMsg && (
@@ -749,27 +749,14 @@ export default function StreamingPage() {
                     <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 bg-[#1a110e]/95 border border-rose-500/50 rounded-sm text-xs text-rose-100 shadow-lg max-w-[92%]">
                       <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
                       <span>
-                        {blackFrameDetected
-                          ? `Aguardando vídeo (ICE: ${rtc.screenIceState} • Rota: ${rtc.primaryScreenStats?.candidateType || '—'}).`
-                          : `Conexão instável (ICE: ${rtc.screenIceState} • Rota: ${rtc.primaryScreenStats?.candidateType || '—'}).`}
+                        Aguardando vídeo do LiveKit Cloud ({rtc.livekitState}).
                       </span>
                       <button
                         type="button"
                         onClick={() => void rtc.reconnectScreenIce()}
                         className="px-2.5 py-1 bg-rose-700 hover:bg-rose-600 text-white rounded-sm cursor-pointer inline-flex items-center gap-1 font-medium"
                       >
-                        <RefreshCw className="w-3 h-3" /> Reconectar ICE
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void rtc.toggleForceRelay()}
-                        className={`px-2.5 py-1 rounded-sm cursor-pointer inline-flex items-center gap-1 font-medium border ${
-                          rtc.forceRelayMode
-                            ? 'bg-emerald-700 hover:bg-emerald-600 border-emerald-400/50 text-white'
-                            : 'bg-[#2a2117] hover:bg-[#3a2e1f] border-[#c9a14a]/50 text-[#e6c678]'
-                        }`}
-                      >
-                        {rtc.forceRelayMode ? 'Relay TURN Ativo' : 'Forçar Relay TURN'}
+                        <RefreshCw className="w-3 h-3" /> Reconectar
                       </button>
                     </div>
                   )}
@@ -786,11 +773,8 @@ export default function StreamingPage() {
                     )}
                     {!isLocalPreview && selectedSource === 'screen' && (
                       <span className="px-2 py-0.5 text-[10px] font-mono bg-black/75 text-[#e6c678] rounded-sm border border-[#c9a14a]/25">
-                        ICE: {rtc.screenIceState}
-                        {rtc.primaryScreenStats?.candidateType && rtc.primaryScreenStats.candidateType !== '—'
-                          ? ` • ${rtc.primaryScreenStats.candidateType}`
-                          : ''}
-                        {rtc.forceRelayMode ? ' • RELAY' : ''}
+                        SFU • {rtc.livekitState === 'connected' ? 'Conectado' : rtc.livekitState}
+                        {rtc.primaryScreenStats?.rttMs ? ` • ${rtc.primaryScreenStats.rttMs}ms` : ''}
                       </span>
                     )}
                   </div>
@@ -829,21 +813,8 @@ export default function StreamingPage() {
                         onClick={() => void rtc.reconnectScreenIce()}
                         className="px-2.5 py-1 text-[11px] bg-black/60 hover:bg-black/85 text-[#e6c678] border border-[#c9a14a]/30 rounded-sm cursor-pointer inline-flex items-center gap-1"
                       >
-                        <RefreshCw className="w-3 h-3" /> Reconectar ICE
+                        <RefreshCw className="w-3 h-3" /> Reconectar
                       </button>
-                      {!isLocalPreview && (
-                        <button
-                          type="button"
-                          onClick={() => void rtc.toggleForceRelay()}
-                          className={`px-2.5 py-1 text-[11px] rounded-sm cursor-pointer border ${
-                            rtc.forceRelayMode
-                              ? 'bg-emerald-700/85 border-emerald-400/50 text-white'
-                              : 'bg-black/60 hover:bg-black/85 border-[#c9a14a]/30 text-[#cfc6b6]'
-                          }`}
-                        >
-                          {rtc.forceRelayMode ? 'Relay TURN: ON' : 'Forçar Relay'}
-                        </button>
-                      )}
                     </div>
                     <div className="flex items-center gap-1.5">
                       {typeof document !== 'undefined' && document.pictureInPictureEnabled && (

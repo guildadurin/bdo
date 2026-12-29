@@ -670,6 +670,7 @@ service cloud.firestore {
         'turnUsername',
         'turnCredential',
         'turnApiUrl',
+        'livekitTokenUrl',
         'updatedBy',
         'updatedAt'
       ]) &&
@@ -681,6 +682,7 @@ service cloud.firestore {
       data.turnCredential is string && data.turnCredential.size() <= 300 &&
       data.turnApiUrl is string && data.turnApiUrl.size() <= 350 &&
       (data.turnApiUrl == '' || data.turnApiUrl.matches('^https://.*')) &&
+      (!('livekitTokenUrl' in data) || (data.livekitTokenUrl is string && data.livekitTokenUrl.size() <= 350 && (data.livekitTokenUrl == '' || data.livekitTokenUrl.matches('^https://.*')))) &&
       data.updatedBy is string && data.updatedBy == request.auth.uid && data.updatedBy.size() <= 128 &&
       data.updatedAt is timestamp;
     }

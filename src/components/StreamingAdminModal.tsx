@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { CLOUDFLARE_LIVEKIT_WORKER_CODE } from '../lib/livekitWorkerSnippet';
 import {
   deleteStreamingChannel,
   deleteStreamingProfile,
@@ -27,12 +28,9 @@ import {
 } from '../lib/streamingStore';
 import {
   DEFAULT_STUN_URLS,
-  probeIceServers,
-  resolveEffectiveIceServers,
   SUGGESTED_RTDB_RULES,
   type AdminActionType,
   type IceLogEntry,
-  type IceProbeResult,
   type PeerStats,
   type RoomHostInfo,
   type RoomParticipant,
@@ -41,6 +39,7 @@ import {
   type StreamingConfig,
   type StreamingProfile,
 } from '../lib/streamingTypes';
+import { probeLiveKitTokenEndpoint } from '../lib/useLiveKitRtc';
 
 interface StreamingAdminModalProps {
   open: boolean;
@@ -82,10 +81,11 @@ export function StreamingAdminModal({
   const [tab, setTab] = useState<AdminTab>('canais');
   const [busy, setBusy] = useState(false);
   const [probing, setProbing] = useState(false);
-  const [probeResult, setProbeResult] = useState<IceProbeResult | null>(null);
+  const [lkProbe, setLkProbe] = useState<{ ok: boolean; configured: boolean; endpoint: string; detail: string } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedRules, setCopiedRules] = useState(false);
+  const [copiedWorker, setCopiedWorker] = useState(false);
 
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -96,22 +96,15 @@ export function StreamingAdminModal({
   const [editBitrate, setEditBitrate] = useState(8000);
 
   const [dbUrl, setDbUrl] = useState(config.databaseUrl);
-  const [stunText, setStunText] = useState(config.stunUrls.join('\n'));
-  const [turnText, setTurnText] = useState(config.turnUrls.join('\n'));
-  const [turnUser, setTurnUser] = useState(config.turnUsername);
-  const [turnCred, setTurnCred] = useState(config.turnCredential);
-  const [turnApiUrl, setTurnApiUrl] = useState(config.turnApiUrl);
+  const [livekitTokenUrl, setLivekitTokenUrl] = useState(config.livekitTokenUrl || '');
 
   useEffect(() => {
     if (open) {
       setDbUrl(config.databaseUrl);
-      setStunText((config.stunUrls.length ? config.stunUrls : DEFAULT_STUN_URLS).join('\n'));
-      setTurnText(config.turnUrls.join('\n'));
-      setTurnUser(config.turnUsername);
-      setTurnCred(config.turnCredential);
-      setTurnApiUrl(config.turnApiUrl || '');
+      setLivekitTokenUrl(config.livekitTokenUrl || '');
       setFeedback(null);
       setError(null);
+      setLkProbe(null);
     }
   }, [open, config]);
 
@@ -211,17 +204,18 @@ export function StreamingAdminModal({
       await saveStreamingConfig(
         {
           databaseUrl: dbUrl.trim(),
-          stunUrls: stunText.split('\n').map((s) => s.trim()).filter(Boolean),
-          turnUrls: turnText.split('\n').map((s) => s.trim()).filter(Boolean),
-          turnUsername: turnUser.trim(),
-          turnCredential: turnCred.trim(),
-          turnApiUrl: turnApiUrl.trim(),
+          stunUrls: config.stunUrls.length ? config.stunUrls : DEFAULT_STUN_URLS,
+          turnUrls: config.turnUrls,
+          turnUsername: config.turnUsername,
+          turnCredential: config.turnCredential,
+          turnApiUrl: config.turnApiUrl,
+          livekitTokenUrl: livekitTokenUrl.trim(),
         },
         adminUid
       );
-      flash('Configurações de STUN/TURN e Realtime Database salvas.');
+      flash('Configurações do LiveKit Cloud e banco salvas.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar configuração de rede.');
+      setError(err instanceof Error ? err.message : 'Erro ao salvar configuração.');
     } finally {
       setBusy(false);
     }
@@ -229,21 +223,16 @@ export function StreamingAdminModal({
 
   const handleRunProbe = async () => {
     setProbing(true);
-    setProbeResult(null);
+    setLkProbe(null);
     setError(null);
     try {
-      const servers = await resolveEffectiveIceServers({
-        databaseUrl: dbUrl.trim(),
-        stunUrls: stunText.split('\n').map((s) => s.trim()).filter(Boolean),
-        turnUrls: turnText.split('\n').map((s) => s.trim()).filter(Boolean),
-        turnUsername: turnUser.trim(),
-        turnCredential: turnCred.trim(),
-        turnApiUrl: turnApiUrl.trim(),
+      const result = await probeLiveKitTokenEndpoint({
+        ...config,
+        livekitTokenUrl: livekitTokenUrl.trim(),
       });
-      const result = await probeIceServers(servers, 5000);
-      setProbeResult(result);
+      setLkProbe(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha no teste STUN/TURN.');
+      setError(err instanceof Error ? err.message : 'Falha ao testar endpoint LiveKit.');
     } finally {
       setProbing(false);
     }
@@ -259,12 +248,22 @@ export function StreamingAdminModal({
     }
   };
 
+  const handleCopyWorker = async () => {
+    try {
+      await navigator.clipboard.writeText(CLOUDFLARE_LIVEKIT_WORKER_CODE);
+      setCopiedWorker(true);
+      window.setTimeout(() => setCopiedWorker(false), 2500);
+    } catch {
+      setError('Selecione e copie o código manualmente.');
+    }
+  };
+
   const profileList = Object.values(profiles);
   const tabs: { id: AdminTab; label: string }[] = [
     { id: 'canais', label: 'Canais' },
     { id: 'moderacao', label: 'Moderação' },
     { id: 'perfis', label: `Perfis (${profileList.length})` },
-    { id: 'rede', label: 'Rede & ICE' },
+    { id: 'rede', label: 'LiveKit Cloud' },
     { id: 'logs', label: `Logs (${iceLogs.length})` },
     { id: 'regras', label: 'Regras RTDB' },
   ];
@@ -548,28 +547,40 @@ export function StreamingAdminModal({
             </div>
           )}
 
-          {/* REDE & ICE */}
+          {/* LIVEKIT CLOUD */}
           {tab === 'rede' && (
             <form onSubmit={handleSaveNetwork} className="space-y-4">
               <div className="flex items-start gap-2.5 p-3 bg-[#0d0b09] border border-[#c9a14a]/25 rounded-sm text-xs">
                 <Database className="w-4 h-4 text-[#e6c678] shrink-0 mt-0.5" />
                 <div>
                   <p className="text-[#f2ece1] font-medium">
-                    Sinalização ativa:{' '}
-                    <span className={signalingMode === 'rtdb' ? 'text-emerald-400' : 'text-amber-300'}>
-                      {signalingMode === 'rtdb'
-                        ? 'Firebase Realtime Database (baixa latência)'
-                        : 'Fallback SDP/ICE via Firestore (cole a URL do RTDB abaixo)'}
-                    </span>
+                    Motor de mídia: <span className="text-emerald-400">LiveKit Cloud SFU (TURN global incluso)</span>
                   </p>
                   <p className="text-[11px] text-[#9c9282] mt-0.5">
-                    Tráfego de vídeo e áudio é 100% P2P — nunca passa pelo banco de dados.
+                    Cada transmissão sobe uma única vez para o servidor LiveKit — funciona em 4G/5G, CGNAT e qualquer Wi-Fi sem tela preta. Presença e chat usam{' '}
+                    <span className="text-[#e6c678]">{signalingMode === 'rtdb' ? 'Realtime Database' : 'Firestore'}</span>.
                   </p>
                 </div>
               </div>
 
               <label className="block space-y-1">
-                <span className="text-xs text-[#cfc6b6]">URL do Firebase Realtime Database</span>
+                <span className="text-xs text-[#cfc6b6]">
+                  URL do Token Worker Cloudflare (opcional — deixe em branco se usar o servidor integrado)
+                </span>
+                <input
+                  type="url"
+                  placeholder="https://livekit-token.seu-subdominio.workers.dev"
+                  value={livekitTokenUrl}
+                  onChange={(e) => setLivekitTokenUrl(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-[#090807] border border-[#c9a14a]/25 focus:border-[#e6c678] outline-none text-[#f2ece1] rounded-sm font-mono"
+                />
+                <span className="text-[10px] text-[#8f8575] block">
+                  A chave secreta do LiveKit nunca fica no navegador nem no GitHub: ela vive apenas nos Secrets do servidor/Worker.
+                </span>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs text-[#cfc6b6]">URL do Firebase Realtime Database (opcional, para presença/chat mais rápidos)</span>
                 <input
                   type="url"
                   placeholder="https://encoded-wares-j3zd3-default-rtdb.firebaseio.com"
@@ -579,55 +590,11 @@ export function StreamingAdminModal({
                 />
               </label>
 
-              <label className="block space-y-1">
-                <span className="text-xs text-[#cfc6b6]">Servidores STUN gratuitos (um por linha)</span>
-                <textarea
-                  rows={3}
-                  value={stunText}
-                  onChange={(e) => setStunText(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono bg-[#090807] border border-[#c9a14a]/25 text-[#f2ece1] rounded-sm outline-none"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-xs text-[#cfc6b6]">
-                  API TURN dinâmica gratuita (opcional — ex.: Metered OpenRelay HTTPS)
-                </span>
-                <input
-                  type="url"
-                  placeholder="https://seu-app.metered.live/api/v1/turn/credentials?apiKey=..."
-                  value={turnApiUrl}
-                  onChange={(e) => setTurnApiUrl(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono bg-[#090807] border border-[#c9a14a]/25 text-[#f2ece1] rounded-sm outline-none"
-                />
-                <span className="text-[10px] text-[#8f8575] block">
-                  O fallback público gratuito OpenRelay (Metered) já vem ativado por padrão para redes diferentes (4G/5G/CGNAT). Configure sua própria URL gratuita da Metered para relay dedicado e maior estabilidade.
-                </span>
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-xs text-[#cfc6b6]">Servidores TURN estáticos (opcional, um por linha)</span>
-                <textarea
-                  rows={2}
-                  placeholder={'turn:global.relay.metered.ca:80\nturns:global.relay.metered.ca:443?transport=tcp'}
-                  value={turnText}
-                  onChange={(e) => setTurnText(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono bg-[#090807] border border-[#c9a14a]/25 text-[#f2ece1] rounded-sm outline-none"
-                />
-              </label>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input type="text" value={turnUser} onChange={(e) => setTurnUser(e.target.value)} placeholder="Usuário TURN (opcional)" className="px-3 py-2 text-xs font-mono bg-[#090807] border border-[#c9a14a]/25 text-[#f2ece1] rounded-sm outline-none" />
-                <input type="password" value={turnCred} onChange={(e) => setTurnCred(e.target.value)} placeholder="Credencial TURN (opcional)" className="px-3 py-2 text-xs font-mono bg-[#090807] border border-[#c9a14a]/25 text-[#f2ece1] rounded-sm outline-none" />
-              </div>
-
-              {probeResult && (
+              {lkProbe && (
                 <div className="p-3 bg-[#090807] border border-[#c9a14a]/30 rounded-sm text-xs space-y-1">
-                  <p className="text-[#e6c678] font-mono">
-                    host: {probeResult.hostCount} • srflx: {probeResult.srflxCount} • relay: {probeResult.relayCount} ({probeResult.durationMs}ms)
-                  </p>
-                  <p className={probeResult.relayCount > 0 ? 'text-emerald-300' : 'text-amber-200'}>
-                    {probeResult.summary}
+                  <p className="text-[#e6c678] font-mono">Endpoint: {lkProbe.endpoint}</p>
+                  <p className={lkProbe.configured ? 'text-emerald-300' : 'text-amber-200'}>
+                    {lkProbe.detail}
                   </p>
                 </div>
               )}
@@ -640,11 +607,31 @@ export function StreamingAdminModal({
                   className="px-3.5 py-2 text-xs bg-[#1d1813] hover:bg-[#2a221b] border border-[#c9a14a]/35 text-[#e6c678] rounded-sm cursor-pointer inline-flex items-center gap-1.5"
                 >
                   {probing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Radar className="w-3.5 h-3.5" />}
-                  Testar STUN / TURN
+                  Testar Token LiveKit
                 </button>
                 <button type="submit" disabled={busy} className="px-5 py-2 text-xs font-semibold bg-[#c9a14a] hover:bg-[#dfb963] disabled:opacity-60 text-[#090807] rounded-sm cursor-pointer">
-                  Salvar Rede
+                  Salvar Configuração
                 </button>
+              </div>
+
+              <div className="p-3 bg-[#090807] border border-[#c9a14a]/20 rounded-sm space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="text-xs font-medium text-[#f2ece1]">Worker Cloudflare gratuito (para deploy estático/Workers)</p>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyWorker()}
+                    className="px-2.5 py-1 text-[11px] bg-[#1d1813] hover:bg-[#2a221b] border border-[#c9a14a]/35 text-[#e6c678] rounded-sm cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    {copiedWorker ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedWorker ? 'Copiado!' : 'Copiar Worker'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#9c9282] leading-relaxed">
+                  1. Em <strong className="text-[#cfc6b6]">cloud.livekit.io</strong> → Settings → Keys, copie <strong>WebSocket URL</strong>, <strong>API Key</strong> e <strong>API Secret</strong>.<br />
+                  2. No Cloudflare → <strong>Workers &amp; Pages → Create Worker</strong>, cole o código acima e faça deploy.<br />
+                  3. Em <strong>Settings → Variables and Secrets</strong> do Worker, adicione como Secret: <code>LIVEKIT_URL</code>, <code>LIVEKIT_API_KEY</code>, <code>LIVEKIT_API_SECRET</code>, <code>FIREBASE_PROJECT_ID</code> (<code>encoded-wares-j3zd3</code>) e <code>ALLOWED_ORIGINS</code> (URL do seu site).<br />
+                  4. Cole a URL HTTPS do Worker no campo acima e clique em <strong>Salvar Configuração</strong>.
+                </p>
               </div>
             </form>
           )}

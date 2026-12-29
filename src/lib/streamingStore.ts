@@ -61,6 +61,7 @@ export function subscribeStreamingConfig(
         turnUsername: typeof data.turnUsername === 'string' ? data.turnUsername : '',
         turnCredential: typeof data.turnCredential === 'string' ? data.turnCredential : '',
         turnApiUrl: typeof data.turnApiUrl === 'string' ? data.turnApiUrl.trim() : '',
+        livekitTokenUrl: typeof data.livekitTokenUrl === 'string' ? data.livekitTokenUrl.trim() : '',
       });
     },
     () => {
@@ -86,6 +87,10 @@ export async function saveStreamingConfig(
   if (turnApiUrl && !/^https:\/\//i.test(turnApiUrl)) {
     throw new Error('A URL da API TURN dinâmica deve começar com https://');
   }
+  const livekitTokenUrl = (config.livekitTokenUrl || '').trim();
+  if (livekitTokenUrl && !/^https:\/\//i.test(livekitTokenUrl)) {
+    throw new Error('A URL do Token Worker do LiveKit deve começar com https://');
+  }
   const stunUrls = config.stunUrls
     .map((u) => u.trim())
     .filter((u) => /^stuns?:/i.test(u))
@@ -102,6 +107,7 @@ export async function saveStreamingConfig(
     turnUsername: config.turnUsername.trim().slice(0, 200),
     turnCredential: config.turnCredential.trim().slice(0, 300),
     turnApiUrl: turnApiUrl.slice(0, 350),
+    livekitTokenUrl: livekitTokenUrl.slice(0, 350),
     updatedBy: adminUid,
     updatedAt: serverTimestamp(),
   });
